@@ -1,11 +1,16 @@
 # -*- coding: utf-8 -*-
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from PIL import Image
 
-from card_render import (
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.card_render import (
     _find_attr_icon,
     _load_avatar_centered,
     render_card_image,

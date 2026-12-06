@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
+import sys
 import tempfile
 import time
 import unittest
@@ -9,7 +10,11 @@ from unittest.mock import patch
 
 from PIL import Image
 
-import qqbot
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src import qqbot
 
 
 class QqBindingTests(unittest.TestCase):

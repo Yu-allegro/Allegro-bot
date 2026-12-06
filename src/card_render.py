@@ -10,7 +10,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_AVATAR_DIR = BASE_DIR / "assets" / "avatars"
 DEFAULT_ATTR_DIR = BASE_DIR / "assets" / "attributes"
 

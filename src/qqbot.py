@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CRED_PATH = BASE_DIR / "qqbot_credentials.json"
 STATE_PATH = BASE_DIR / "qqbot_state.json"
 TOKEN_PATH = BASE_DIR / "qqbot_token.json"
@@ -751,7 +751,7 @@ def _main() -> None:
         print("AppID:", appid or "(未填写)")
         print("AppSecret:", ("已填写（%d 位）" % len(secret)) if secret else "(未填写)")
         if not appid or not secret:
-            print("→ 请先复制 qqbot_credentials.example.json 为 qqbot_credentials.json 并填写")
+            print("→ 请先复制 example_config/qqbot_credentials.example.json 为 qqbot_credentials.json 并填写")
             return
         tok = get_token(force=True)
         print("access_token:", tok[:12] + "…（有效）")
