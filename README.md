@@ -1,44 +1,43 @@
 # Allegro-bot
 
-**Allegro-bot** 是隶属于 `pjsek-tracker` 的 **QQ 官方机器人单聊推送网关与纯 Pillow 卡牌展示图生成器**。
+**Allegro-bot** is the QQ Official Bot delivery gateway and pure-Pillow card showcase renderer under `pjsek-tracker`.
 
-> 说明：本仓库仅公开 **QQ 机器人接入、口令绑定、分片投递与纯 Pillow 展示图渲染** 模块；上游游戏资源追踪与解包器属于私有项目，不包含在本仓库中。
+> Upstream asset tracking and extraction modules are kept private and are not included in this repository.
 
-## 核心能力
+## Overview
 
-- **QQ 开放平台 API v2 单聊网关**（[qqbot.py](qqbot.py)）
-  - 自动获取并缓存 `access_token`（到期前自动刷新）
-  - WebSocket 长连接保活与断线指数退避重连
-  - 一次性随机口令安全绑定（15 分钟过期，绑定后锁定 `user_openid` 防止覆盖）
-  - 支持大文件分片三步上传（`upload_prepare → PUT → upload_part_finish → files`）与管线化并发准备 + 限频发送
-  - 独立内置图片/音频格式适配（WebP 转 PNG/JPEG、可选调用 `ffmpeg` 转 MP3）
+- **QQ Open Platform API v2 Gateway & Delivery** ([qqbot.py](qqbot.py))
+  - Automatic `access_token` caching and proactive refresh
+  - Persistent WebSocket gateway with heartbeat and exponential-backoff reconnect
+  - One-time token binding (`ALLEGRO-*`, 15-minute TTL, owner-locked)
+  - Chunked multipart upload (`upload_prepare` → `PUT` → `upload_part_finish` → `files`) with pipelined concurrency and rate-limit throttling
+  - Built-in WebP-to-PNG/JPEG conversion and optional `ffmpeg` audio transcoding
 
-- **纯 Pillow 卡牌展示图生成器**（[card_render.py](card_render.py)）
-  - 零浏览器 / 零 Playwright / 零 Node.js 依赖，纯 Python + Pillow 生成 `1200px` 展示图 PNG
-  - 自动匹配组合主题色边框与浅/深背景文字反色对比度
-  - 支持花前/花后 16:9 双图拼接、1★/2★/生日纪念单图展示、以及 BloomFes 双技能分隔排版
-  - 支持从本地目录加载 Q 版角色头像（自动裁切透明边距光学居中）与属性图标（大小写不敏感匹配，缺失时自动回退纯色胶囊）
+- **Pure-Pillow Card Showcase Renderer** ([card_render.py](card_render.py))
+  - Zero-browser, zero-Node.js pipeline producing `1200px` PNG cards with Python + Pillow
+  - Unit accent borders with luminance-aware badge contrast
+  - Untrained / trained 16:9 side-by-side layouts, single-art layouts (1★ / 2★ / Birthday), and dual-skill BloomFes cards
+  - Optional local chibi avatars (alpha-cropped optical centering) and attribute icon badges with clean fallback
 
-## 目录结构
+## Layout
 
 ```text
 allegro-bot/
-├── qqbot.py                       # QQ 官方机器人 API v2 客户端、网关与推送调度
-├── card_render.py                 # 纯 Pillow PJSK 卡牌展示图生成器
-├── qqbot_credentials.example.json # QQ 机器人 AppID / AppSecret 配置模板
-├── config.example.json            # 投递并发与上限配置模板
-├── assets/README.md               # 可选角色头像与属性图标放置说明
-├── examples/demo_render.py        # 示例脚本：生成展示图（可选推到 QQ）
-├── tests/                         # 离线单元测试（无外网依赖）
-└── requirements.txt               # Python 依赖
+├── qqbot.py                       # QQ Bot API v2 client, C2C gateway & chunked delivery
+├── card_render.py                 # Pure-Pillow card showcase PNG renderer
+├── qqbot_credentials.example.json # AppID / AppSecret template
+├── config.example.json            # Delivery concurrency & limits template
+├── assets/README.md               # Optional local avatar & attribute icon conventions
+├── examples/demo_render.py        # Sample showcase generator (with optional --push)
+├── tests/                         # Offline unit tests
+└── requirements.txt               # Python dependencies
 ```
 
-## 快速搭建
+## Setup
 
-### 1. 环境准备
+### 1. Install Dependencies
 
-- Python 3.10+（推荐 3.11 / 3.12）
-- 如需音频自动转 MP3，可选安装 `ffmpeg` 并加入 `PATH`
+Requires Python 3.10+ (and optional `ffmpeg` on `PATH` for audio transcoding):
 
 ```bash
 git clone https://github.com/Yu-allegro/Allegro-bot.git
@@ -46,52 +45,52 @@ cd Allegro-bot
 python -m pip install -r requirements.txt
 ```
 
-### 2. 创建并配置 QQ 官方机器人
+### 2. Configure Bot Credentials
 
-1. 前往 [QQ 开放平台](https://q.qq.com/qqbot/) 创建机器人，在 **开发设置** 获取 `AppID` 与 `AppSecret`。
-2. 在同一页面的 **沙箱配置 / 内部体验号码** 中添加你自己的 QQ 号（无需上架即可私聊测试）。
-3. 复制配置模板并填入凭据（`qqbot_credentials.json` 已在 `.gitignore` 中忽略，请勿提交到仓库）：
+1. Create a bot on the [QQ Open Platform](https://q.qq.com/qqbot/) and obtain your `AppID` and `AppSecret`.
+2. Add your test QQ account under Sandbox / Internal Testers.
+3. Copy the example configs (both runtime files are ignored by `.gitignore`):
 
 ```bash
 cp qqbot_credentials.example.json qqbot_credentials.json
 cp config.example.json config.json
 ```
 
-编辑 `qqbot_credentials.json`：
+Fill in `qqbot_credentials.json`:
 
 ```json
 {
-  "appid": "你的AppID",
-  "app_secret": "你的AppSecret"
+  "appid": "YOUR_QQ_BOT_APPID",
+  "app_secret": "YOUR_QQ_BOT_APP_SECRET"
 }
 ```
 
-### 3. 检查凭据并完成口令绑定
+### 3. Verify & Bind
 
 ```bash
-# 1) 验证凭据与 access_token（不发消息）
+# Verify credentials and token exchange
 python qqbot.py --check
 
-# 2) 启动 WebSocket 网关，控制台与 qqbot_state.json 会生成形如 ALLEGRO-xxxx 的绑定口令
+# Start the WebSocket gateway and generate a one-time bind code (ALLEGRO-xxxx)
 python qqbot.py --gateway
 ```
 
-在手机/电脑 QQ 上向你的机器人私聊发送该口令，收到「`Allegro-bot 绑定成功 ✅`」即完成绑定。之后发送「`状态`」可随时查看网关在线状态。
+Send the generated bind code to the bot via QQ direct message. Once bound, sending any message (e.g. `状态`) returns the current gateway status.
 
-### 4. 发送测试消息与渲染示例图
+### 4. Smoke Test & Sample Render
 
 ```bash
-# 发一条纯文本测试消息
+# Send a text ping to the bound user
 python qqbot.py --test
 
-# 本地生成一张示例卡牌展示图（output/sample_card.png）
+# Render a sample showcase PNG to output/sample_card.png
 python examples/demo_render.py
 
-# 生成示例图并直接推送到已绑定的 QQ 单聊
+# Render and push directly via the bound bot
 python examples/demo_render.py --push
 ```
 
-## 在代码中调用展示图生成器
+## Programmatic Rendering
 
 ```python
 from card_render import render_card_image
@@ -116,11 +115,9 @@ png_bytes = render_card_image(
 )
 ```
 
-可选本地图标放置方式请参考 [assets/README.md](assets/README.md)。
+See [assets/README.md](assets/README.md) for optional avatar and attribute icon placement.
 
-## Linux 服务器 `systemd` 常驻示例
-
-如需在 Ubuntu / Debian 服务器后台常驻运行网关：
+## Systemd Unit Example (Linux)
 
 ```ini
 [Unit]
@@ -139,15 +136,15 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-> 若服务器需渲染包含日文/中文字符的图片，请确保系统已安装 CJK 字体（例如 Ubuntu 可安装 `fonts-noto-cjk`）。
+> Ensure CJK fonts (such as `fonts-noto-cjk`) are installed on headless Linux servers when rendering card images.
 
-## 运行测试
+## Tests
 
 ```bash
 python -m unittest discover -s tests -q
 ```
 
-## 致谢
+## Credits
 
-- 卡牌展示图视觉排版灵感来自 `lunabot`
-- 本项目隶属于 `pjsek-tracker` 体系（[LICENSE](LICENSE)）
+- Card showcase layout inspired by `lunabot`
+- Part of `pjsek-tracker` · [MIT License](LICENSE)
