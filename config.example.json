@@ -1,0 +1,5 @@
+{
+  "deliver_max_files": 80,
+  "qq_prepare_workers": 2,
+  "qq_prepare_ahead": 4
+}

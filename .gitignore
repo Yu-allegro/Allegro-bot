@@ -1,0 +1,23 @@
+# 本地敏感配置与运行时状态（勿提交）
+qqbot_credentials.json
+qqbot_token.json
+qqbot_state.json
+config.json
+status.json
+*.log
+_deliver_tmp/
+__pycache__/
+*.pyc
+.venv/
+.env
+*.key
+*.pem
+output/
+
+# 可选本地素材（版权素材不随仓库分发）
+assets/avatars/*.png
+assets/avatars/*.webp
+assets/avatars/*.jpg
+assets/attributes/*.webp
+assets/attributes/*.png
+assets/attributes/*.jpg
