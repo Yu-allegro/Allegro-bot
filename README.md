@@ -11,6 +11,7 @@ Note: This project is for reference and learning purposes only, and is **not** a
 
 - `src/qqbot.py` — QQ Open Platform API v2 client, C2C WebSocket gateway, one-time token binding, and chunked multipart delivery.
 - `src/card_render.py` — Zero-browser pure-Pillow (`1200px`) card showcase renderer (layout inspired by `lunabot`).
+- `src/mysekai_alert.py` — File-polling MySekai rare drop & birthday refresh alert watcher with C2C `烤森监听` command support.
 
 ### Basic Setup
 
@@ -26,6 +27,12 @@ Note: This project is for reference and learning purposes only, and is **not** a
 
    ```bash
    python src/qqbot.py --gateway
+   ```
+
+5. (Optional) To run the MySekai rare drop alert watcher, set `"mysekai_alert_enabled": true` in `config.json`, place your own normalized `data/mysekai-state.json` and `data/master.json`, and run:
+
+   ```bash
+   python src/mysekai_alert.py
    ```
 
 ### Tests

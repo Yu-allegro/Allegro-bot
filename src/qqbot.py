@@ -466,14 +466,34 @@ def _ago(ts_text: str) -> str:
         return ts_text
 
 
+def _get_mysekai_alert():
+    if __package__:
+        from . import mysekai_alert
+        return mysekai_alert
+    import mysekai_alert
+    return mysekai_alert
+
+
 def _status_text() -> str:
     st = state()
+    conf = load_json(CONFIG_PATH, {})
     status = load_json(STATUS_PATH, {})
     lines = ["Allegro-bot (pjsek-tracker) · 运行状态"]
     if status.get("last_check"):
         lines.append("· 最近检查：" + _ago(status["last_check"]))
     if status.get("note"):
         lines.append("· 备注：" + str(status["note"]))
+    if conf.get("mysekai_alert_enabled"):
+        ms_st = load_json(BASE_DIR / "mysekai_alert_status.json", {})
+        ms_state = load_json(BASE_DIR / "mysekai_alert_state.json", {})
+        if ms_state.get("paused") or ms_st.get("paused"):
+            ms_desc = "已暂停"
+        else:
+            wnames = ms_st.get("watch_names") or []
+            ms_desc = "、".join(str(x) for x in wnames) if wnames else "待首次检查"
+        ms_ago = _ago(ms_st["last_check"]) if ms_st.get("last_check") else "未知"
+        ms_err = (" ⚠️ " + str(ms_st["last_error"])) if ms_st.get("last_error") else ""
+        lines.append("· 烤森稀有监听：%s（%s）%s" % (ms_desc, ms_ago, ms_err))
     lines += [
         "· 绑定：" + ("已绑定" if st.get("user_openid") else "未绑定"),
         "· 当前时间：" + time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -514,6 +534,15 @@ def handle_event(t: str, d: dict, ws) -> None:
         return
     st["last_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
     save_json(STATE_PATH, st)
+    try:
+        mysekai_alert = _get_mysekai_alert()
+        conf = load_json(CONFIG_PATH, {})
+        reply = mysekai_alert.handle_command(content, conf)
+        if reply:
+            send_text(openid, reply)
+            return
+    except Exception:
+        log.exception("处理烤森监听指令失败")
     send_text(openid, _status_text())
 
 

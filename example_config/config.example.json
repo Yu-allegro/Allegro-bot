@@ -1,5 +1,11 @@
 {
   "deliver_max_files": 80,
   "qq_prepare_workers": 2,
-  "qq_prepare_ahead": 4
+  "qq_prepare_ahead": 4,
+  "mysekai_alert_enabled": false,
+  "mysekai_state_path": "data/mysekai-state.json",
+  "mysekai_master_path": "data/master.json",
+  "mysekai_watch_material_ids": [12, 5, 20],
+  "mysekai_alert_poll_sec": 2,
+  "mysekai_alert_notify_empty": false
 }

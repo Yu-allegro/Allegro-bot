@@ -4,6 +4,9 @@ qqbot_token.json
 qqbot_state.json
 config.json
 status.json
+mysekai_alert_state.json
+mysekai_alert_status.json
+data/
 *.log
 _deliver_tmp/
 __pycache__/
