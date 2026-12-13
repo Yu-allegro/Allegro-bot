@@ -7,6 +7,8 @@ import json
 import logging
 import re
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -235,15 +237,92 @@ def format_alert_text(new_hits, harvest_source=None, harvest_updated_at="", is_e
     return "\n".join(lines)
 
 
+def _split_bark_title_body(text: str) -> tuple[str, str]:
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    if len(lines) > 1:
+        return lines[0], "\n".join(lines[1:])
+    if len(lines) == 1:
+        return "烤森提醒", lines[0]
+    return "烤森提醒", ""
+
+
+def send_bark(config, text, title=None):
+    """Push alert text to Bark (iOS) endpoint via JSON POST."""
+    url = str((config or {}).get("mysekai_bark_url") or "").strip()
+    if not url:
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        log.warning("无效的 Bark 推送地址（仅支持 http/https）: %s", url)
+        return False
+
+    default_title, body = _split_bark_title_body(text)
+    payload = {
+        "title": str(title or default_title),
+        "body": body,
+        "group": str((config or {}).get("mysekai_bark_group") or "MySekai"),
+    }
+    sound = str((config or {}).get("mysekai_bark_sound") or "").strip()
+    if sound:
+        payload["sound"] = sound
+
+    timeout = max(1, int((config or {}).get("mysekai_bark_timeout_sec", 10)))
+    req = urllib.request.Request(
+        url.rstrip("/"),
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "allegro-bot-mysekai-alert/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            if not (200 <= int(status) < 300):
+                log.warning("Bark 推送返回非 2xx 状态码: %s", status)
+                return False
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            if raw:
+                try:
+                    parsed_resp = json.loads(raw)
+                except ValueError:
+                    parsed_resp = None
+                if isinstance(parsed_resp, dict) and "code" in parsed_resp:
+                    if int(parsed_resp["code"]) != 200:
+                        log.warning("Bark 推送业务响应异常: %s", parsed_resp)
+                        return False
+            return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Bark 推送失败: %s", exc)
+        return False
+
+
 def send_alert(config, text):
     if not (config or {}).get("deliver_to_phone", True):
         return False
-    qqbot = _get_qqbot()
-    openid = qqbot.state().get("user_openid")
-    if openid:
-        ok, _ = qqbot.send_text(openid, text)
-        return bool(ok)
-    return False
+    delivered = False
+
+    try:
+        qqbot = _get_qqbot()
+        openid = qqbot.state().get("user_openid")
+        if openid:
+            ok, _ = qqbot.send_text(openid, text)
+            if ok:
+                delivered = True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("QQ 推送烤森提醒异常: %s", exc)
+
+    if str((config or {}).get("mysekai_bark_url") or "").strip():
+        try:
+            if send_bark(config, text):
+                delivered = True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Bark 推送烤森提醒异常: %s", exc)
+
+    return delivered
 
 
 def flush_pending(config, state, state_path=None):

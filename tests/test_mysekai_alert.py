@@ -303,6 +303,100 @@ class TestMysekaiAlert(unittest.TestCase):
             )
             self.assertEqual(sent_qq[1][1], "这台机器人未对您开放。")
 
+    def test_bark_push_only_dual_channel_resilience_and_invalid_url(self):
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        captured = []
+
+        def fake_urlopen(req, timeout=10):
+            captured.append((req.full_url, json.loads(req.data.decode("utf-8")), timeout))
+            return _FakeResp(b'{"code":200,"message":"success"}')
+
+        bark_cfg = {
+            **self.cfg,
+            "mysekai_bark_url": "https://api.day.app/testkey/",
+            "mysekai_bark_group": "MySekai-Test",
+            "mysekai_bark_sound": "bell",
+        }
+        fake_qq_unbound = mock.MagicMock()
+        fake_qq_unbound.state.return_value = {}
+
+        # Bark-only delivery when QQ user_openid is unbound
+        with mock.patch.object(M, "_get_qqbot", return_value=fake_qq_unbound), \
+             mock.patch.object(M.urllib.request, "urlopen", side_effect=fake_urlopen):
+            ok = M.send_alert(bark_cfg, "🌿 烤森发现稀有材料！\n【心愿沙滩】\n- 钻石 ×1")
+        self.assertTrue(ok)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][0], "https://api.day.app/testkey")
+        self.assertEqual(captured[0][1]["title"], "🌿 烤森发现稀有材料！")
+        self.assertEqual(captured[0][1]["body"], "【心愿沙滩】\n- 钻石 ×1")
+        self.assertEqual(captured[0][1]["group"], "MySekai-Test")
+        self.assertEqual(captured[0][1]["sound"], "bell")
+
+        # Dual-channel resilience: QQ succeeds even if Bark fails
+        fake_qq_bound = mock.MagicMock()
+        fake_qq_bound.state.return_value = {"user_openid": "owner-openid"}
+        fake_qq_bound.send_text.return_value = (True, {})
+        with mock.patch.object(M, "_get_qqbot", return_value=fake_qq_bound), \
+             mock.patch.object(M.urllib.request, "urlopen", side_effect=OSError("network down")):
+            self.assertTrue(M.send_alert(bark_cfg, "单行提醒"))
+
+        # Dual-channel resilience: QQ fails -> Bark succeeds
+        fake_qq_bound.send_text.side_effect = RuntimeError("qq error")
+        with mock.patch.object(M, "_get_qqbot", return_value=fake_qq_bound), \
+             mock.patch.object(M.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertTrue(M.send_alert(bark_cfg, "单行提醒"))
+        self.assertEqual(captured[-1][1]["title"], "烤森提醒")
+        self.assertEqual(captured[-1][1]["body"], "单行提醒")
+
+        # Both fail -> run_once keeps message in pending_messages and raises for retry
+        self._write_src(
+            {
+                "harvestUpdatedAt": "2026-12-07T11:00:00Z",
+                "harvestSource": {"kind": "mysekai"},
+                "updatedResources": {"userMysekaiHarvestMaps": [_make_site(5, drops=[])]},
+            },
+            bump=1,
+        )
+        state = {}
+        with mock.patch.object(M, "_get_qqbot", return_value=fake_qq_bound), \
+             mock.patch.object(M.urllib.request, "urlopen", side_effect=OSError("bark down")):
+            M.run_once(bark_cfg, state, state_path=self.state_path, status_path=self.status_path)
+            self._write_src(
+                {
+                    "harvestUpdatedAt": "2026-12-07T11:05:00Z",
+                    "harvestSource": {"kind": "mysekai"},
+                    "updatedResources": {
+                        "userMysekaiHarvestMaps": [
+                            _make_site(5, drops=[_make_drop(12, x=1, z=2, seq=1)]),
+                        ]
+                    },
+                },
+                bump=2,
+            )
+            with self.assertRaises(RuntimeError):
+                M.run_once(bark_cfg, state, state_path=self.state_path, status_path=self.status_path)
+        self.assertEqual(len(state["pending_messages"]), 1)
+
+        # Invalid URL scheme rejected without calling urlopen
+        bad_cfg = {**self.cfg, "mysekai_bark_url": "file:///etc/passwd"}
+        with mock.patch.object(M.urllib.request, "urlopen") as urlopen_mock:
+            self.assertFalse(M.send_bark(bad_cfg, "测试"))
+        urlopen_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

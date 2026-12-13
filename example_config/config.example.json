@@ -7,5 +7,7 @@
   "mysekai_master_path": "data/master.json",
   "mysekai_watch_material_ids": [12, 5, 20],
   "mysekai_alert_poll_sec": 2,
-  "mysekai_alert_notify_empty": false
+  "mysekai_alert_notify_empty": false,
+  "mysekai_bark_url": "",
+  "mysekai_bark_group": "MySekai"
 }
