@@ -9,9 +9,10 @@ Note: This project is for reference and learning purposes only, and is **not** a
 
 ### Modules
 
+- `src/_common.py` — Shared atomic JSON I/O, UTF-8 chunk splitting, and status timestamp helpers.
 - `src/qqbot.py` — QQ Open Platform API v2 client, C2C WebSocket gateway, one-time token binding, and chunked multipart delivery.
-- `src/card_render.py` — Zero-browser pure-Pillow (`1200px`) card showcase renderer (layout inspired by `lunabot`).
-- `src/mysekai_alert.py` — File-polling MySekai rare drop & birthday refresh alert watcher with C2C `烤森监听` command support and optional Bark (iOS) JSON push delivery (`mysekai_bark_url`).
+- `src/card_render.py` — Zero-browser pure-Pillow (`1200px`) card showcase renderer with cached fonts/masks/icons (layout inspired by `lunabot`).
+- `src/mysekai_alert.py` — File-polling MySekai rare drop & birthday refresh alert watcher with `stat`-cached master lookups, C2C `烤森监听` command support, and optional Bark (iOS) JSON push delivery (`mysekai_bark_url`).
 
 ### Basic Setup
 
