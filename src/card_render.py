@@ -2,6 +2,8 @@
 """Allegro-bot (pjsek-tracker) pure-Pillow PJSK card showcase renderer."""
 from __future__ import annotations
 
+from collections import OrderedDict
+from threading import Lock
 import datetime
 import io
 import os
@@ -53,12 +55,71 @@ _FONT_CANDIDATES_BOLD = (
 )
 
 _FONT_PATH_CACHE: dict[bool, str | None] = {}
-_FONT_CACHE: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
-_MASK_CACHE: dict[tuple[int, int, int], Image.Image] = {}
-_SHADOW_CACHE: dict[tuple[int, int, int], Image.Image] = {}
-_DIR_CACHE: dict[tuple[str, int], list[Path]] = {}
-_AVATAR_CACHE: dict[tuple[str, int, int, int], Image.Image] = {}
-_ATTR_ICON_CACHE: dict[tuple[str, int, int], Image.Image] = {}
+
+
+class _RenderCache:
+    """Thread-safe LRU. Replace stale file versions in the same logical slot."""
+
+    def __init__(self, limit, mib=0, versioned=False):
+        self.limit = limit
+        self.budget = mib * 1024 * 1024
+        self.versioned = versioned
+        self._lock = Lock()
+        self._items = OrderedDict()
+        self.bytes = self.hits = self.misses = self.evictions = 0
+
+    def _slot(self, key):
+        # File keys contain path, mtime, optional size, optional avatar width.
+        return (key[0], *key[3:]) if self.versioned else key
+
+    def get(self, key):
+        slot = self._slot(key)
+        with self._lock:
+            item = self._items.get(slot)
+            if item is None or item[0] != key:
+                self.misses += 1
+                return None
+            self.hits += 1
+            self._items.move_to_end(slot)
+            return item[1]
+
+    def __setitem__(self, key, value):
+        cost = value.width * value.height * (1 if value.mode == "L" else 4) if self.budget else 0
+        slot = self._slot(key)
+        with self._lock:
+            old = self._items.pop(slot, None)
+            if old is not None:
+                self.bytes -= old[2]
+            if cost > self.budget:
+                return
+            self._items[slot] = (key, value, cost)
+            self.bytes += cost
+            while len(self._items) > self.limit or self.bytes > self.budget:
+                _, (_, _, removed) = self._items.popitem(last=False)
+                self.bytes -= removed
+                self.evictions += 1
+
+    def __len__(self):
+        with self._lock:
+            return len(self._items)
+
+    def values(self):
+        with self._lock:
+            return [item[1] for item in self._items.values()]
+
+    def clear(self):
+        with self._lock:
+            self._items.clear()
+            self.bytes = self.hits = self.misses = self.evictions = 0
+
+
+# Partition the 64 MiB pixel budget so that large shadows cannot evict avatars.
+_FONT_CACHE = _RenderCache(64)
+_MASK_CACHE = _RenderCache(128, 16)
+_SHADOW_CACHE = _RenderCache(64, 24)
+_DIR_CACHE = _RenderCache(32, versioned=True)
+_AVATAR_CACHE = _RenderCache(128, 20, versioned=True)
+_ATTR_ICON_CACHE = _RenderCache(64, 4, versioned=True)
 
 
 _DUMMY_DRAW = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
@@ -66,8 +127,9 @@ _DUMMY_DRAW = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
 def _find_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     key = (bool(bold), int(size))
-    if key in _FONT_CACHE:
-        return _FONT_CACHE[key]
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
     if bold not in _FONT_PATH_CACHE:
         cands = _FONT_CANDIDATES_BOLD if bold else _FONT_CANDIDATES_REGULAR
         _FONT_PATH_CACHE[bold] = next((p for p in cands if os.path.isfile(p)), None)
@@ -151,11 +213,13 @@ def _fit_font(
 
 def _round_mask(size: tuple[int, int], radius: int) -> Image.Image:
     key = (size[0], size[1], radius)
-    if key not in _MASK_CACHE:
-        mask = Image.new("L", size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
-        _MASK_CACHE[key] = mask
-    return _MASK_CACHE[key]
+    cached = _MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    _MASK_CACHE[key] = mask
+    return mask
 
 
 def _draw_shadow_card(
@@ -165,11 +229,12 @@ def _draw_shadow_card(
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
     skey = (w, h, radius)
-    if skey not in _SHADOW_CACHE:
+    shadow = _SHADOW_CACHE.get(skey)
+    if shadow is None:
         shadow = Image.new("RGBA", (w + 1, h + 6), (0, 0, 0, 0))
         ImageDraw.Draw(shadow).rounded_rectangle((0, 3, w, h + 5), radius=radius, fill=(140, 152, 184, 34))
         _SHADOW_CACHE[skey] = shadow
-    canvas.alpha_composite(_SHADOW_CACHE[skey], (x0, y0))
+    canvas.alpha_composite(shadow, (x0, y0))
     ImageDraw.Draw(canvas).rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=outline_width)
 
 
@@ -252,9 +317,11 @@ def _list_image_files(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
     key = (str(root), root.stat().st_mtime_ns)
-    if key not in _DIR_CACHE:
-        _DIR_CACHE[key] = [p for p in sorted(root.iterdir()) if p.is_file() and p.suffix.lower() in {".png", ".webp", ".jpg"}]
-    return _DIR_CACHE[key]
+    cached = _DIR_CACHE.get(key)
+    if cached is None:
+        cached = [p for p in sorted(root.iterdir()) if p.is_file() and p.suffix.lower() in {".png", ".webp", ".jpg"}]
+        _DIR_CACHE[key] = cached
+    return cached
 
 
 def _find_avatar(character_id: int | None, avatar_dir: Path | None) -> Path | None:
@@ -272,8 +339,9 @@ def _find_attr_icon(attr_raw: str, attr_dir: Path | None) -> Path | None:
 def _load_avatar_centered(path: Path, box_size: int) -> Image.Image:
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size, box_size)
-    if key in _AVATAR_CACHE:
-        return _AVATAR_CACHE[key]
+    cached = _AVATAR_CACHE.get(key)
+    if cached is not None:
+        return cached
     with Image.open(path) as raw:
         im = raw.convert("RGBA")
     bbox = im.getchannel("A").point(lambda a: 255 if a > 15 else 0).getbbox()

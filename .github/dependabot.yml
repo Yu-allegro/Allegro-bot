@@ -12,6 +12,9 @@ updates:
           - patch
 
   - package-ecosystem: github-actions
+    groups:
+      actions:
+        patterns: ["*"]
     directory: /
     schedule:
       interval: weekly
