@@ -10,23 +10,38 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import msgpack
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+try:
+    import msgpack
+except ImportError:
+    msgpack = None
+
+try:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    _AES_BACKEND = "cryptography"
+except ImportError:
+    try:
+        from Crypto.Cipher import AES as _PYCRYPTO_AES
+        _AES_BACKEND = "pycryptodome"
+    except ImportError:
+        _AES_BACKEND = None
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src import qqbot
-from src import query_render as QR
 from src import sekai_query as SQ
 
 
 def _aes_encrypt_pkcs7(plain: bytes, key: bytes, iv: bytes) -> bytes:
     pad_len = 16 - (len(plain) % 16)
     padded = plain + bytes([pad_len]) * pad_len
-    enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
-    return enc.update(padded) + enc.finalize()
+    if _AES_BACKEND == "cryptography":
+        enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+        return enc.update(padded) + enc.finalize()
+    if _AES_BACKEND == "pycryptodome":
+        return _PYCRYPTO_AES.new(key, _PYCRYPTO_AES.MODE_CBC, iv).encrypt(padded)
+    raise RuntimeError("No AES backend installed")
 
 
 def _seed_master(master_dir: Path) -> None:
@@ -125,7 +140,17 @@ class AllegroQueryTests(unittest.TestCase):
         )
         self.assertTrue(SQ.handle_command("榜线", self.conf, store=self.store, border_client=bc)["image_bytes"].startswith(b"\x89PNG"))
 
-        # AES-CBC MessagePack roundtrip
+        # Wrapped JSON suite format (pure stdlib)
+        wrap_p = self.root / "wrapped.json"
+        wrap_p.write_text(json.dumps({"decoded": _sample_suite()}, ensure_ascii=False), encoding="utf-8")
+        loaded_wrap, _ = SQ.load_cn_suite(wrap_p)
+        self.assertEqual(loaded_wrap["userGamedata"]["rank"], 120)
+
+    @unittest.skipUnless(
+        msgpack is not None and _AES_BACKEND is not None,
+        "optional msgpack/AES backend not installed",
+    )
+    def test_encrypted_msgpack_suite_roundtrip(self):
         key = bytes.fromhex("0123456789abcdef0123456789abcdef")
         iv = bytes.fromhex("fedcba9876543210fedcba9876543210")
         cfg = self.root / "aes.json"

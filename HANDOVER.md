@@ -1,5 +1,11 @@
 # Allegro-bot 交接文档
 
+## 2026-12-23 修复 CI #10 可选依赖导入失败（`msgpack`/`AES`）
+
+- **原因**：`tests/test_sekai_query.py` 在模块顶层无条件导入可选依赖 `msgpack` 与 `cryptography`，而 `requirements.txt` 仅安装 `Pillow`、`requests`、`websocket-client`，导致 GitHub Actions CI #10（`51250837018`）报错 `ModuleNotFoundError: No module named 'msgpack'`。
+- **修复**：在 [tests/test_sekai_query.py](tests/test_sekai_query.py) 中对 `msgpack` 与 AES 后端（兼容 `cryptography` / `pycryptodome`）改为可选导入守卫，移除未使用的 `query_render` 导入，将加密 MessagePack 往返测试拆为独立 `@unittest.skipUnless` 用例，并新增纯标准库包装 JSON 快照测试。
+- **本次实测**：本地全量 `unittest` **26/26 通过**（`1.989s`）；模拟无 `msgpack`/`cryptography`/`Crypto` 的最小 CI 环境 **25 通过 + 1 跳过**（`2.020s`）。
+
 ## 2026-12-23 同步国服（CN）个人查询模块 Phase 2（已移除谱面预览、时速/日速及线性预测兜底，脱敏版，已推送 GitHub）
 
 - **变更**：同步新增 [src/query_render_p2.py](src/query_render_p2.py)（8 类 1080px 纯 Pillow 图卡，含 `render_border_predict_card`，已修 `MEIKO`/`KAITO` 短名截尾）、[src/sekai_query_p2.py](src/sekai_query_p2.py)（查箱/称号/仅采信上游的结活预测/5 项本地养成；按用户需求已移除 `谱面预览`、`query_chart_dir`、`BorderHistoryStore`、`时速`/`日速`、`query_border_history_path` 与线性外推兜底）、更新 [src/sekai_query.py](src/sekai_query.py)（同步调整 `DEFAULT_MASTER_URLS` 为 `cdn.jsdelivr.net` → `fastly.jsdelivr.net` → `raw.githubusercontent.com`）、[example_config/config.example.json](example_config/config.example.json)、[README.md](README.md) 及新增 [tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py)（同步更新 [tests/test_sekai_query.py](tests/test_sekai_query.py) 移除旧配置项）。
