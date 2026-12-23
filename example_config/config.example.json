@@ -9,5 +9,13 @@
   "mysekai_alert_poll_sec": 2,
   "mysekai_alert_notify_empty": false,
   "mysekai_bark_url": "",
-  "mysekai_bark_group": "MySekai"
+  "mysekai_bark_group": "MySekai",
+  "query_enabled": true,
+  "query_master_dir": "data/cn_master",
+  "query_master_ttl_sec": 1800,
+  "query_suite_path": "",
+  "query_suite_aes_config_path": "",
+  "query_schema_path": "",
+  "query_border_ttl_sec": 90,
+  "query_remote_assets": false
 }

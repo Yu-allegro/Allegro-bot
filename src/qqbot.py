@@ -302,6 +302,39 @@ def _status_text() -> str:
     return "\n".join(lines)
 
 
+def _get_sekai_query():
+    if __package__:
+        from . import sekai_query
+        return sekai_query
+    import sekai_query
+    return sekai_query
+
+
+def _send_query_reply(openid: str, qres: dict) -> bool:
+    if qres.get("image_bytes"):
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        fname = str(qres.get("image_name") or "query.png")
+        tmp_path = TMP_DIR / ("q_%s_%s" % (secrets.token_hex(4), Path(fname).name))
+        try:
+            tmp_path.write_bytes(qres["image_bytes"])
+            if send_local_file(openid, tmp_path, as_image=True, file_name=fname):
+                return True
+        except Exception:
+            log.exception("发送查询图片失败")
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return bool(send_text(openid, qres.get("text") or "图片发送失败，请稍后重试。")[0])
+    text = qres.get("text") or ""
+    if text:
+        for chunk in _split_text_chunks(text, max_chars=1500):
+            send_text(openid, chunk)
+        return True
+    return False
+
+
 def handle_event(t: str, d: dict, ws) -> None:
     if t != "C2C_MESSAGE_CREATE":
         return
@@ -328,13 +361,24 @@ def handle_event(t: str, d: dict, ws) -> None:
         return
     st["last_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
     save_json(STATE_PATH, st)
+    conf = load_json(CONFIG_PATH, {})
     try:
-        reply = _get_mysekai_alert().handle_command(content, load_json(CONFIG_PATH, {}))
+        reply = _get_mysekai_alert().handle_command(content, conf)
         if reply:
             send_text(openid, reply)
             return
     except Exception:
         log.exception("处理烤森监听指令失败")
+    if conf.get("query_enabled", True):
+        try:
+            qres = _get_sekai_query().handle_command(content, conf)
+            if qres:
+                _send_query_reply(openid, qres)
+                return
+        except Exception:
+            log.exception("处理查询指令失败")
+            send_text(openid, "查询处理遇到异常，请稍后再试；原有推送服务不受影响。")
+            return
     send_text(openid, _status_text())
 
 

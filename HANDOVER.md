@@ -1,5 +1,20 @@
 # Allegro-bot 交接文档
 
+## 2026-12-23 同步国服（CN）个人查询模块 Phase 2（已移除谱面预览、时速/日速及线性预测兜底，脱敏版，已推送 GitHub）
+
+- **变更**：同步新增 [src/query_render_p2.py](src/query_render_p2.py)（8 类 1080px 纯 Pillow 图卡，含 `render_border_predict_card`，已修 `MEIKO`/`KAITO` 短名截尾）、[src/sekai_query_p2.py](src/sekai_query_p2.py)（查箱/称号/仅采信上游的结活预测/5 项本地养成；按用户需求已移除 `谱面预览`、`query_chart_dir`、`BorderHistoryStore`、`时速`/`日速`、`query_border_history_path` 与线性外推兜底）、更新 [src/sekai_query.py](src/sekai_query.py)（同步调整 `DEFAULT_MASTER_URLS` 为 `cdn.jsdelivr.net` → `fastly.jsdelivr.net` → `raw.githubusercontent.com`）、[example_config/config.example.json](example_config/config.example.json)、[README.md](README.md) 及新增 [tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py)（同步更新 [tests/test_sekai_query.py](tests/test_sekai_query.py) 移除旧配置项）。
+- **本次实测**：`python -m py_compile` 通过；全量 `python -m unittest discover -s tests -q` **25/25 通过**（`3.624s`）；脱敏扫描覆盖全部 `src/*.py` 与 `example_config/*.json`，零私有 IP、私有目录或私密配置文件名；历史残留扫描确认无 `BorderHistoryStore`/`border_history`/`border_hourly`/`border_daily`/`handle_border_speed`/`render_border_speed_card`/`extrapolate_prediction`/`query_border_history_path` 残留（仅保留单测负向断言）。
+- **未验证**：未连接真实 QQ 通道收发图片，未在生产环境联调真实国服快照与外网榜线源。
+
+## 2026-12-23 同步国服（CN）个人查询模块 Phase 1（脱敏版，仅本地验收）
+
+- **变更**：同步 `pjsek-tracker` 新增的国服 Phase 1 轻量查询能力，保持零私有 IP、零凭据/Token、零私有路径脱敏约束：
+  1. 新增 [src/query_render.py](src/query_render.py)（1080px 纯 Pillow 6 类图卡渲染器，复用 `src/card_render.py` 有界缓存，修复叠加进度条 `bg=None` 绘制问题）与 [src/sekai_query.py](src/sekai_query.py)（7 组高频指令、别名筛选、主数据懒加载、多格式个人快照读取与 TTL 榜线客户端，注明 `Team-Haruki` MIT 来源署名）。
+  2. 接入 [src/qqbot.py](src/qqbot.py)（`handle_event` 隔离路由 + `_send_query_reply` 图片发送与文字兜底，不干扰 `状态` 与 `烤森监听`）。
+  3. 更新 [example_config/config.example.json](example_config/config.example.json) 与 [README.md](README.md) 补齐查询配置项与模块说明；新增 [tests/test_sekai_query.py](tests/test_sekai_query.py)（含自动脱敏扫描测试）。
+- **本次实测**：`python -m py_compile` 通过；全量 `python -m unittest discover -s tests -q` **23/23 通过**（`1.600s`）；脱敏扫描确认 `src/*.py` 与 `example_config/*.json` 无私有 IP、私有目录或私密配置文件名。
+- **未验证**：未连接真实 QQ 开放平台通道收发图片，未在生产环境验证真实国服快照与外网榜线源，未提交推送 GitHub。
+
 ## 2026-12-17 绘图缓存与并发回归
 
 - **变更**：绘图缓存按最近使用顺序淘汰。遮罩 128 项 / 16 MiB、阴影 64 项 / 24 MiB、头像 128 项 / 20 MiB、属性图标 64 项 / 4 MiB，字体 64 项、目录 32 项。文件更新按路径及头像尺寸替换旧版本，超大图仅供当次绘制。计数和淘汰加锁，命中、未命中及淘汰可在缓存对象查看。合并 6 条依赖分支，使用 Pillow 13.0.0、requests 2.34.2、websocket-client 1.9.2 的隔离环境验证。后续 Actions 升级分组。

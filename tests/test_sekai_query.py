@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""Offline unit tests for Allegro-bot CN Phase 1 query module + sanitization check."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import msgpack
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src import qqbot
+from src import query_render as QR
+from src import sekai_query as SQ
+
+
+def _aes_encrypt_pkcs7(plain: bytes, key: bytes, iv: bytes) -> bytes:
+    pad_len = 16 - (len(plain) % 16)
+    padded = plain + bytes([pad_len]) * pad_len
+    enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    return enc.update(padded) + enc.finalize()
+
+
+def _seed_master(master_dir: Path) -> None:
+    master_dir.mkdir(parents=True, exist_ok=True)
+    now_ms = int(time.time() * 1000)
+    tables = {
+        "cards": [
+            {"id": 101, "characterId": 20, "prefix": "紫暮下的秘密", "cardRarityType": "rarity_4",
+             "attr": "mysterious", "skillId": 1, "releaseAt": 1700000000000, "cardSupplyId": 3},
+            {"id": 102, "characterId": 5, "prefix": "闪耀第一步", "cardRarityType": "rarity_4",
+             "attr": "happy", "skillId": 1, "releaseAt": 1710000000000, "cardSupplyId": 1},
+        ],
+        "skills": [
+            {"id": 1, "name": "回响的心意", "description": "{{1;d}}秒内，得分提升{{1;v}}%",
+             "skillEffects": [{"id": 1, "skillEffectDetails": [{"level": 4, "activateEffectDuration": 5, "activateEffectValue": 130}]}]},
+        ],
+        "musics": [
+            {"id": 112, "title": "群青赞歌", "pronunciation": "gunjou", "lyricist": "A", "composer": "B", "arranger": "C",
+             "publishedAt": 1700000000000, "categories": ["vocaloid"]},
+        ],
+        "musicDifficulties": [
+            {"musicId": 112, "musicDifficulty": "master", "playLevel": 31, "totalNoteCount": 1235},
+        ],
+        "events": [
+            {"id": 120, "name": "星夜回声", "eventType": "marathon",
+             "startAt": now_ms - 86400_000, "aggregateAt": now_ms + 86400_000 * 3},
+        ],
+        "gameCharacterUnits": [{"id": 20, "gameCharacterId": 20, "unit": "25_ji_night_cord_de"}],
+        "eventDeckBonuses": [{"eventId": 120, "gameCharacterUnitId": 20, "cardAttr": "mysterious"}],
+        "eventCards": [{"eventId": 120, "cardId": 101}],
+        "gachas": [],
+    }
+    for name, rows in tables.items():
+        (master_dir / f"{name}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+
+
+def _sample_suite() -> dict:
+    return {
+        "userGamedata": {"userId": 10001, "name": "开源测试者", "rank": 120, "deck": 1},
+        "userProfile": {"word": "开心打歌"},
+        "userDecks": [{"deckId": 1, "member1": 101, "member2": 102}],
+        "userCards": [{"cardId": 101, "level": 60, "masterRank": 1}, {"cardId": 102, "level": 60, "masterRank": 0}],
+        "userMusicResults": [
+            {"musicId": 112, "musicDifficultyType": "master", "playType": "solo", "playResult": "full_perfect",
+             "fullComboFlg": True, "fullPerfectFlg": True, "highScore": 1500000},
+        ],
+        "userChallengeLiveSoloResults": [{"characterId": 20, "highScore": 1400000}],
+    }
+
+
+class AllegroQueryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.master_dir = self.root / "cn_master"
+        _seed_master(self.master_dir)
+        self.suite_path = self.root / "suite.json"
+        self.suite_path.write_text(json.dumps(_sample_suite(), ensure_ascii=False), encoding="utf-8")
+        self.store = SQ.CnMasterStore(self.master_dir, allow_network=False)
+        self.conf = {
+            "query_enabled": True,
+            "query_master_dir": str(self.master_dir),
+            "query_suite_path": str(self.suite_path),
+            "query_allow_network": False,
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sanitization_no_private_ips_or_paths(self):
+        import re
+        ip_re = re.compile(
+            r"\b(?!127\.)(?!0\.)(?!10\.)(?!192\.168\.)(?!172\.(?:1[6-9]|2\d|3[01])\.)"
+            r"(?!192\.0\.2\.)(?!198\.51\.100\.)(?!203\.0\.113\.)"
+            r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b"
+        )
+        scan_targets = list((ROOT / "src").glob("*.py")) + list((ROOT / "example_config").glob("*.json"))
+        self.assertGreater(len(scan_targets), 0)
+        for p in scan_targets:
+            content = p.read_text(encoding="utf-8")
+            self.assertIsNone(ip_re.search(content), f"{p.name} leaked routable IPv4")
+            self.assertNotIn("/opt/", content, f"{p.name} leaked /opt/ server path")
+
+    def test_all_seven_groups_and_suite_formats(self):
+        self.assertIsNone(SQ.handle_command("状态", self.conf, store=self.store))
+        self.assertIn("国服查询指令速查", SQ.handle_command("帮助", self.conf, store=self.store)["text"])
+        self.assertTrue(SQ.handle_command("查卡 mzk 紫 4星", self.conf, store=self.store)["image_bytes"].startswith(b"\x89PNG"))
+        self.assertTrue(SQ.handle_command("查曲 112", self.conf, store=self.store)["image_bytes"].startswith(b"\x89PNG"))
+        self.assertTrue(SQ.handle_command("活动", self.conf, store=self.store)["image_bytes"].startswith(b"\x89PNG"))
+        self.assertTrue(SQ.handle_command("个人信息", self.conf, store=self.store)["image_bytes"].startswith(b"\x89PNG"))
+        self.assertTrue(SQ.handle_command("b30", self.conf, store=self.store)["image_bytes"].startswith(b"\x89PNG"))
+
+        bc = SQ.CnBorderClient(
+            ttl_sec=90,
+            http_get=lambda _u, _t: json.dumps({"items": [{"rank": 100, "score": 30000000}]}).encode("utf-8"),
+        )
+        self.assertTrue(SQ.handle_command("榜线", self.conf, store=self.store, border_client=bc)["image_bytes"].startswith(b"\x89PNG"))
+
+        # AES-CBC MessagePack roundtrip
+        key = bytes.fromhex("0123456789abcdef0123456789abcdef")
+        iv = bytes.fromhex("fedcba9876543210fedcba9876543210")
+        cfg = self.root / "aes.json"
+        cfg.write_text(json.dumps({"aes_key_hex": key.hex(), "aes_iv_hex": iv.hex()}), encoding="utf-8")
+        enc_p = self.root / "s.bin"
+        enc_p.write_bytes(_aes_encrypt_pkcs7(msgpack.packb(_sample_suite(), use_bin_type=True), key, iv))
+        loaded, _ = SQ.load_cn_suite(enc_p, aes_config_path=cfg)
+        self.assertEqual(loaded["userGamedata"]["rank"], 120)
+
+    def test_qqbot_image_reply_and_fallback(self):
+        state_p = self.root / "state.json"
+        cfg_p = self.root / "config.json"
+        tmp_dir = self.root / "_tmp"
+        state_p.write_text(json.dumps({"user_openid": "u1"}), encoding="utf-8")
+        cfg_p.write_text(json.dumps(self.conf), encoding="utf-8")
+
+        sent_img = []
+        sent_txt = []
+        with patch.object(qqbot, "STATE_PATH", state_p), \
+             patch.object(qqbot, "CONFIG_PATH", cfg_p), \
+             patch.object(qqbot, "TMP_DIR", tmp_dir), \
+             patch.object(qqbot, "send_local_file", side_effect=lambda *a, **kw: sent_img.append(a) or True), \
+             patch.object(qqbot, "send_text", side_effect=lambda oid, txt: sent_txt.append(txt) or (True, {})):
+            qqbot.handle_event("C2C_MESSAGE_CREATE", {"author": {"user_openid": "u1"}, "content": "查卡 101"}, None)
+        self.assertEqual(len(sent_img), 1)
+        self.assertEqual(sent_txt, [])
+        self.assertEqual(list(tmp_dir.glob("q_*")), [])
+
+        # Fallback to text when image upload fails
+        with patch.object(qqbot, "STATE_PATH", state_p), \
+             patch.object(qqbot, "CONFIG_PATH", cfg_p), \
+             patch.object(qqbot, "TMP_DIR", tmp_dir), \
+             patch.object(qqbot, "send_local_file", return_value=False), \
+             patch.object(qqbot, "send_text", side_effect=lambda oid, txt: sent_txt.append(txt) or (True, {})):
+            qqbot.handle_event("C2C_MESSAGE_CREATE", {"author": {"user_openid": "u1"}, "content": "查卡 101"}, None)
+        self.assertEqual(len(sent_txt), 1)
+        self.assertIn("紫暮下的秘密", sent_txt[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
