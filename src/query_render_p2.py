@@ -745,3 +745,199 @@ def render_cr_mission_card(
 
     _QR._draw_footer(canvas, y_body + body_h, footer_h, sync_time=str(data.get("sync_time") or ""))
     return _QR._save_or_bytes(canvas, out_path)
+
+
+def _draw_reward_icon(draw: ImageDraw.ImageDraw, kind: str, cx: float, cy: float, r: float = 13.0) -> None:
+    if kind == "coin":
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(246, 200, 68), outline=(204, 144, 24), width=2)
+        draw.ellipse((cx - r * 0.62, cy - r * 0.62, cx + r * 0.62, cy + r * 0.62), outline=(228, 170, 42), width=1)
+    elif kind == "jewel":
+        pts = [(cx, cy - r), (cx + r * 0.86, cy - r * 0.2), (cx, cy + r), (cx - r * 0.86, cy - r * 0.2)]
+        draw.polygon(pts, fill=(92, 208, 240), outline=(36, 138, 198))
+        inner = [(cx, cy - r * 0.55), (cx + r * 0.44, cy - r * 0.12), (cx, cy + r * 0.55), (cx - r * 0.44, cy - r * 0.12)]
+        draw.polygon(inner, fill=(182, 238, 252))
+    elif kind == "piece":
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(240, 148, 192), outline=(198, 76, 134), width=2)
+        draw.ellipse((cx - r * 0.42, cy - r * 0.52, cx + r * 0.08, cy - r * 0.02), fill=(255, 224, 238))
+    else:  # rank_jewel
+        pts = [(cx, cy - r), (cx + r * 0.9, cy), (cx, cy + r), (cx - r * 0.9, cy)]
+        draw.polygon(pts, fill=(104, 210, 212), outline=(42, 146, 158))
+        draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=(224, 250, 250))
+
+
+def render_music_rewards_card(
+    data: dict[str, Any],
+    avatar_dir: str | Path | None = None,
+    attr_dir: str | Path | None = None,
+    out_path: str | Path | None = None,
+    allow_remote: bool = False,
+) -> bytes | Path:
+    """Render 1080px CN remaining music achievement rewards card (4 KPIs + 3x2 grid)."""
+    del attr_dir, allow_remote
+    av_dir = Path(avatar_dir) if avatar_dir is not None else None
+    accent = (232, 108, 162)
+    totals = data.get("totals") or {}
+    diffs = list(data.get("difficulties") or [])
+    diffs_by_key = {str(d.get("difficulty") or "").lower(): d for d in diffs}
+
+    # Precompute 3x2 grid layout heights
+    row_groups = [("easy", "normal", "hard"), ("expert", "master", "append")]
+    active_rows = [[diffs_by_key[k] for k in grp if k in diffs_by_key] for grp in row_groups]
+    active_rows = [r for r in active_rows if r]
+    if not active_rows and diffs:
+        active_rows = [diffs[:3], diffs[3:6]] if len(diffs) > 3 else [diffs]
+
+    row_h_item = 27
+    panel_hdr_h = 40
+    panel_tot_h = 32
+    panel_pad_b = 8
+    row_gap = 14
+    col_gap = 14
+    grid_inner_w = INNER_W - PAD * 2
+    panel_w = (grid_inner_w - col_gap * 2) / 3.0
+
+    row_heights = []
+    for r_items in active_rows:
+        max_lvls = max(1, max(len(d.get("levels") or ()) for d in r_items))
+        row_heights.append(panel_hdr_h + max_lvls * row_h_item + panel_tot_h + panel_pad_b)
+
+    header_h = 104
+    summary_h = 122
+    grid_title_h = 38
+    grid_h = (PAD + grid_title_h + sum(row_heights) + max(0, len(row_heights) - 1) * row_gap + PAD) if row_heights else 140
+    footer_h = 46
+
+    y_hdr = M
+    y_sum = y_hdr + header_h + 14
+    y_grid = y_sum + summary_h + 14
+    canvas = Image.new("RGBA", (W, y_grid + grid_h + footer_h), BG_COLOR)
+
+    # Header card
+    _CR._draw_shadow_card(canvas, (M, y_hdr, W - M, y_hdr + header_h), radius=18,
+                          fill=(255, 255, 255), outline=accent, outline_width=3)
+    _QR._draw_avatar_circle(canvas, data.get("leader_character_id"), M + PAD, y_hdr + 20, 64, av_dir,
+                            fallback_label=str(data.get("name") or "国"), accent=accent)
+    draw = ImageDraw.Draw(canvas)
+    tx = M + PAD + 80
+    _CR._draw_text_aligned(draw, tx, y_hdr + 38, f"{data.get('name') or '国服玩家'} · 打歌剩余奖励",
+                           _CR._find_font(29, bold=True), TEXT_DARK, h_align="left")
+    sub = f"已收录 {_QR._fmt_int(data.get('song_count', 0))} 首国服歌曲  ·  统计尚未领取的打歌成就奖励"
+    _CR._draw_text_aligned(draw, tx, y_hdr + 72, sub, _CR._find_font(17, bold=False), TEXT_MUTED, h_align="left")
+    _CR._draw_pill(draw, W - M - PAD - 134, y_hdr + 52, f"等级 {data.get('rank', 0)}",
+                   _CR._find_font(18, bold=True), accent, fg=(255, 255, 255), height=34, radius=10, min_width=134)
+
+    # Summary KPI card
+    _CR._draw_shadow_card(canvas, (M, y_sum, W - M, y_sum + summary_h), radius=18, fill=(255, 255, 255))
+    draw = ImageDraw.Draw(canvas)
+    _CR._draw_text_aligned(draw, M + PAD, y_sum + 24, "剩余奖励总览",
+                           _CR._find_font(19, bold=True), TEXT_DARK, h_align="left")
+    kpi_specs = (
+        ("coin", "硬币", "剩余总计", totals.get("coin", 0), (212, 146, 22), (255, 249, 234), (242, 222, 168)),
+        ("jewel", "水晶", "剩余总计", totals.get("jewel", 0), (32, 146, 206), (236, 248, 255), (178, 222, 246)),
+        ("piece", "心愿碎片", "剩余总计", totals.get("piece", 0), (206, 76, 132), (255, 240, 247), (244, 198, 220)),
+        ("rank_jewel", "评级水晶", "分数评级", totals.get("rank_jewel", 0), (42, 152, 166), (236, 250, 250), (176, 226, 230)),
+    )
+    kpi_gap = 12
+    kpi_w = (grid_inner_w - kpi_gap * 3) / 4.0
+    ky0, ky1 = y_sum + 44, y_sum + summary_h - 18
+    for idx, (kind, title, note, val, col, bg_col, bd_col) in enumerate(kpi_specs):
+        kx0 = round(M + PAD + idx * (kpi_w + kpi_gap))
+        kx1 = round(kx0 + kpi_w)
+        draw.rounded_rectangle((kx0, ky0, kx1, ky1), radius=12, fill=bg_col, outline=bd_col, width=2)
+        _draw_reward_icon(draw, kind, kx0 + 24, (ky0 + ky1) / 2.0 - 8, r=12)
+        _CR._draw_text_aligned(draw, kx0 + 44, ky0 + 20, title,
+                               _CR._find_font(16, bold=True), TEXT_DARK, h_align="left")
+        _CR._draw_text_aligned(draw, kx0 + 44, ky0 + 42, note,
+                               _CR._find_font(13, bold=False), TEXT_MUTED, h_align="left")
+        f_val, fitted_val = _CR._fit_font(draw, _QR._fmt_int(val), int(kpi_w - 104),
+                                          start_size=26, min_size=18, bold=True)
+        _CR._draw_text_aligned(draw, kx1 - 14, (ky0 + ky1) / 2.0, fitted_val, f_val, col, h_align="right")
+
+    # 3x2 Difficulty grid card
+    _CR._draw_shadow_card(canvas, (M, y_grid, W - M, y_grid + grid_h), radius=18, fill=(255, 255, 255))
+    draw = ImageDraw.Draw(canvas)
+    _CR._draw_text_aligned(draw, M + PAD, y_grid + PAD + 14, "各难度等级奖励",
+                           _CR._find_font(19, bold=True), TEXT_DARK, h_align="left")
+    _CR._draw_text_aligned(draw, W - M - PAD, y_grid + PAD + 14, "按国服已实装曲目统计",
+                           _CR._find_font(14, bold=False), TEXT_MUTED, h_align="right")
+
+    if not active_rows:
+        _CR._draw_text_aligned(draw, W / 2.0, y_grid + grid_h / 2.0, "暂无可统计的打歌奖励数据",
+                               _CR._find_font(20, bold=False), TEXT_MUTED, h_align="center")
+    else:
+        cur_y = y_grid + PAD + grid_title_h
+        f_col_hdr = _CR._find_font(12, bold=True)
+        f_num = _CR._find_font(13, bold=True)
+        f_lv = _CR._find_font(13, bold=True)
+        f_fc = _CR._find_font(12, bold=True)
+        for r_idx, r_items in enumerate(active_rows):
+            ph = row_heights[r_idx]
+            for c_idx, d_obj in enumerate(r_items):
+                dk = str(d_obj.get("difficulty") or "master").lower()
+                d_label, _, d_col = _QR.DIFF_META.get(dk, (dk.upper(), dk.upper(), (120, 130, 150)))
+                px0 = round(M + PAD + c_idx * (panel_w + col_gap))
+                px1 = round(px0 + panel_w)
+                soft_bg = _CR._mix_color(d_col, (255, 255, 255), 0.92)
+                soft_bd = _CR._mix_color(d_col, (255, 255, 255), 0.55)
+                draw.rounded_rectangle((px0, cur_y, px1, cur_y + ph), radius=12, fill=soft_bg, outline=soft_bd, width=2)
+
+                # Column X anchors inside panel (~316px wide)
+                x_lv = px0 + 8
+                x_coin = px0 + 132
+                x_jewel = px0 + 190
+                x_piece = px0 + 236
+                x_fc = px1 - 38
+
+                _CR._draw_pill(draw, px0 + 8, cur_y + 20, d_label, _CR._find_font(13, bold=True),
+                               d_col, fg=(255, 255, 255), height=22, radius=6, min_width=64)
+                _CR._draw_text_aligned(draw, x_coin, cur_y + 20, "硬币", f_col_hdr, (186, 132, 24), h_align="right")
+                _CR._draw_text_aligned(draw, x_jewel, cur_y + 20, "水晶", f_col_hdr, (36, 140, 198), h_align="right")
+                _CR._draw_text_aligned(draw, x_piece, cur_y + 20, "碎片", f_col_hdr, (192, 76, 128), h_align="right")
+                _CR._draw_text_aligned(draw, x_fc, cur_y + 20, "FC", f_col_hdr, TEXT_MUTED, h_align="center")
+
+                ry = cur_y + panel_hdr_h
+                levels = list(d_obj.get("levels") or ())
+                for l_idx, lv in enumerate(levels):
+                    if l_idx % 2 == 0:
+                        draw.rounded_rectangle((px0 + 6, ry, px1 - 6, ry + row_h_item - 3), radius=6, fill=(255, 255, 255))
+                    cy_row = ry + (row_h_item - 3) / 2.0
+                    _CR._draw_pill(draw, x_lv, cy_row, f"Lv.{lv.get('level', 0)}", f_lv,
+                                   d_col, fg=(255, 255, 255), height=20, radius=5, min_width=48)
+                    c_v = int(lv.get("coin") or 0)
+                    j_v = int(lv.get("jewel") or 0)
+                    p_v = int(lv.get("piece") or 0)
+                    fc_done = int(lv.get("fc") or 0)
+                    fc_tot = int(lv.get("total") or 0)
+                    _CR._draw_text_aligned(draw, x_coin, cy_row, _QR._fmt_int(c_v), f_num,
+                                           (192, 128, 16) if c_v > 0 else (164, 172, 186), h_align="right")
+                    _CR._draw_text_aligned(draw, x_jewel, cy_row, _QR._fmt_int(j_v), f_num,
+                                           (28, 136, 198) if j_v > 0 else (164, 172, 186), h_align="right")
+                    _CR._draw_text_aligned(draw, x_piece, cy_row, _QR._fmt_int(p_v), f_num,
+                                           (198, 72, 126) if p_v > 0 else (164, 172, 186), h_align="right")
+                    is_all_fc = fc_tot > 0 and fc_done >= fc_tot
+                    _CR._draw_pill(draw, x_fc - 28, cy_row, f"{fc_done}/{fc_tot}", f_fc,
+                                   (220, 246, 228) if is_all_fc else _CR._mix_color(d_col, (255, 255, 255), 0.84),
+                                   fg=(36, 142, 74) if is_all_fc else _CR._darken_color(d_col, 0.72),
+                                   height=19, radius=5, min_width=56)
+                    ry += row_h_item
+
+                # Panel total row
+                dtot = d_obj.get("totals") or {}
+                ty = cur_y + ph - panel_tot_h - panel_pad_b + 4
+                draw.rounded_rectangle((px0 + 6, ty, px1 - 6, ty + 26), radius=6,
+                                       fill=_CR._mix_color(d_col, (255, 255, 255), 0.78))
+                cy_t = ty + 13
+                _CR._draw_pill(draw, x_lv, cy_t, "总计", f_lv, d_col, fg=(255, 255, 255),
+                               height=20, radius=5, min_width=48)
+                _CR._draw_text_aligned(draw, x_coin, cy_t, _QR._fmt_int(dtot.get("coin", 0)), f_num,
+                                       (170, 110, 12), h_align="right")
+                _CR._draw_text_aligned(draw, x_jewel, cy_t, _QR._fmt_int(dtot.get("jewel", 0)), f_num,
+                                       (22, 118, 176), h_align="right")
+                _CR._draw_text_aligned(draw, x_piece, cy_t, _QR._fmt_int(dtot.get("piece", 0)), f_num,
+                                       (176, 56, 108), h_align="right")
+                _CR._draw_text_aligned(draw, x_fc, cy_t, f"{dtot.get('fc', 0)}/{dtot.get('total', 0)}", f_fc,
+                                       _CR._darken_color(d_col, 0.72), h_align="center")
+            cur_y += ph + row_gap
+
+    _QR._draw_footer(canvas, y_grid + grid_h, footer_h, sync_time=str(data.get("sync_time") or ""))
+    return _QR._save_or_bytes(canvas, out_path)

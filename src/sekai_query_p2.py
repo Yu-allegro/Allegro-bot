@@ -607,3 +607,153 @@ def handle_cr_missions(arg: str, store, conf: dict[str, Any], av_dir, at_dir, sq
     img = _QR2.render_cr_mission_card(payload, avatar_dir=av_dir, attr_dir=at_dir)
     return {"image_bytes": img, "image_name": f"cr_{want_char}.png",
             "text": f"{payload['character']} 角色等级任务（Lv.{char_rank}）"}
+
+
+# Verified against CN haruki-sekai-sc-master compactResourceBoxDetails.json (IDs 1..28):
+# 1..4 = score_rank (C/B/A/S); 5..28 = combo tiers 1..4 per difficulty.
+SCORE_RANK_ACHIEVEMENTS: tuple[tuple[int, int], ...] = (
+    (1, 10), (2, 20), (3, 30), (4, 50),
+)
+COMBO_ACHIEVEMENTS_BY_DIFF: dict[str, tuple[tuple[int, str, int], ...]] = {
+    "easy": ((5, "coin", 500), (6, "coin", 1000), (7, "coin", 2000), (8, "coin", 5000)),
+    "normal": ((9, "coin", 1000), (10, "coin", 2000), (11, "coin", 4000), (12, "coin", 10000)),
+    "hard": ((13, "coin", 1500), (14, "coin", 3000), (15, "coin", 6000), (16, "jewel", 50)),
+    "expert": ((17, "coin", 2000), (18, "coin", 4000), (19, "jewel", 20), (20, "jewel", 50)),
+    "master": ((21, "coin", 3000), (22, "coin", 6000), (23, "jewel", 20), (24, "jewel", 50)),
+    "append": ((25, "coin", 3000), (26, "coin", 6000), (27, "piece", 5), (28, "piece", 10)),
+}
+_REWARD_DIFF_ORDER = ("easy", "normal", "hard", "expert", "master", "append")
+
+
+def _extract_music_achievements(suite: dict[str, Any]) -> set[tuple[int, int]]:
+    done: set[tuple[int, int]] = set()
+    cma = suite.get("compactUserMusicAchievements")
+    if isinstance(cma, dict):
+        mids = cma.get("musicId") or ()
+        aids = cma.get("musicAchievementId") or ()
+        for mid, aid in zip(mids, aids):
+            if mid is not None and aid is not None:
+                try:
+                    done.add((int(mid), int(aid)))
+                except (TypeError, ValueError):
+                    continue
+    for row in suite.get("userMusicAchievements") or ():
+        if isinstance(row, dict) and row.get("musicId") is not None and row.get("musicAchievementId") is not None:
+            try:
+                done.add((int(row["musicId"]), int(row["musicAchievementId"])))
+            except (TypeError, ValueError):
+                continue
+    return done
+
+
+def handle_music_rewards(store, conf: dict[str, Any], av_dir, at_dir, sq) -> dict[str, Any]:
+    suite, sync_time = sq.load_cn_suite(
+        conf.get("query_suite_path"),
+        aes_config_path=conf.get("query_suite_aes_config_path"),
+        schema_path=conf.get("query_schema_path"),
+    )
+    gd = suite.get("userGamedata") or {}
+    name = str(gd.get("name") or "国服玩家")
+    rank = int(gd.get("rank") or 0)
+
+    # Active deck leader avatar
+    leader_cid = None
+    active_deck_id = gd.get("deck")
+    decks = suite.get("userDecks") or ()
+    deck_obj = next((d for d in decks if isinstance(d, dict) and d.get("deckId") == active_deck_id), None)
+    if deck_obj is None and decks:
+        deck_obj = decks[0]
+    if isinstance(deck_obj, dict):
+        first_card_id = deck_obj.get("leader") or deck_obj.get("member1")
+        if first_card_id:
+            cards_map = {int(c["id"]): c for c in store.get_table("cards", required=False) if isinstance(c, dict) and c.get("id") is not None}
+            cm = cards_map.get(int(first_card_id))
+            if cm and cm.get("characterId") is not None:
+                leader_cid = int(cm["characterId"])
+
+    musics = store.get_table("musics", required=False)
+    diffs = store.get_table("musicDifficulties", required=False)
+    now_ms = int(time.time() * 1000)
+    released_ids = {
+        int(m["id"]) for m in musics
+        if isinstance(m, dict) and m.get("id") is not None and int(m.get("publishedAt") or 0) <= now_ms
+    }
+    done_pairs = _extract_music_achievements(suite)
+
+    playable_music_ids: set[int] = set()
+    by_diff_lvl: dict[str, dict[int, dict[str, int]]] = {dk: {} for dk in _REWARD_DIFF_ORDER}
+    tot_coin = tot_jewel = tot_piece = 0
+
+    for df in diffs:
+        if not isinstance(df, dict) or df.get("musicId") is None:
+            continue
+        mid = int(df["musicId"])
+        if mid not in released_ids:
+            continue
+        dk = str(df.get("musicDifficulty") or "").strip().lower()
+        achs = COMBO_ACHIEVEMENTS_BY_DIFF.get(dk)
+        if not achs:
+            continue
+        playable_music_ids.add(mid)
+        lvl = int(df.get("playLevel") or 0)
+        bucket = by_diff_lvl[dk].setdefault(lvl, {"level": lvl, "coin": 0, "jewel": 0, "piece": 0, "fc": 0, "total": 0})
+        bucket["total"] += 1
+        for aid, rtype, qty in achs:
+            if (mid, aid) not in done_pairs:
+                bucket[rtype] += qty
+                if rtype == "coin":
+                    tot_coin += qty
+                elif rtype == "jewel":
+                    tot_jewel += qty
+                elif rtype == "piece":
+                    tot_piece += qty
+        if (mid, achs[-1][0]) in done_pairs:
+            bucket["fc"] += 1
+
+    rank_jewel = 0
+    for mid in playable_music_ids:
+        for aid, qty in SCORE_RANK_ACHIEVEMENTS:
+            if (mid, aid) not in done_pairs:
+                rank_jewel += qty
+
+    difficulties_out = []
+    for dk in _REWARD_DIFF_ORDER:
+        lvl_map = by_diff_lvl[dk]
+        levels = [lvl_map[k] for k in sorted(lvl_map)]
+        if not levels:
+            continue
+        difficulties_out.append({
+            "difficulty": dk,
+            "levels": levels,
+            "totals": {
+                "coin": sum(x["coin"] for x in levels),
+                "jewel": sum(x["jewel"] for x in levels),
+                "piece": sum(x["piece"] for x in levels),
+                "fc": sum(x["fc"] for x in levels),
+                "total": sum(x["total"] for x in levels),
+            },
+        })
+
+    payload = {
+        "name": name,
+        "rank": rank,
+        "leader_character_id": leader_cid,
+        "song_count": len(playable_music_ids),
+        "totals": {
+            "coin": tot_coin,
+            "jewel": tot_jewel,
+            "piece": tot_piece,
+            "rank_jewel": rank_jewel,
+        },
+        "difficulties": difficulties_out,
+        "sync_time": sync_time,
+    }
+    img = _QR2.render_music_rewards_card(payload, avatar_dir=av_dir, attr_dir=at_dir)
+    return {
+        "image_bytes": img,
+        "image_name": "music_rewards.png",
+        "text": (
+            f"{name} 打歌剩余奖励：硬币 {tot_coin:,} · 水晶 {tot_jewel:,}"
+            f" · 心愿碎片 {tot_piece:,} · 评级水晶 {rank_jewel:,}"
+        ),
+    }

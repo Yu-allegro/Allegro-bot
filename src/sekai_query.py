@@ -808,6 +808,7 @@ def _extract_command(content: str) -> tuple[str, str] | None:
         ("box", ("卡牌一览", "卡面一览", "卡一览", "查箱", "card-box", "box")),
         ("card", ("查卡牌", "查卡", "查牌", "卡面", "card")),
         ("rank", ("难度排行", "歌曲列表", "songs", "musiclist")),
+        ("music_rewards", ("打歌奖励", "歌曲奖励", "剩余奖励", "打歌水晶", "挖矿", "rewards", "reward", "mr")),
         ("music", ("查曲", "查歌", "歌曲", "song", "music")),
         ("event_list", ("活动列表", "活动一览", "events")),
         ("event", ("查活动", "活动", "event")),
@@ -846,7 +847,7 @@ def _help_text() -> str:
         "4. 查曲 <歌名或编号> — 例如：查曲 112；另有 难度排行 master 31",
         "5. 活动 [编号或条件] — 不填看当期活动；另有 活动列表 mmj 橙",
         "6. 个人信息 / 逮捕 / 牌子 [关键词] — 名片、打歌统计与称号总览",
-        "7. 进度 [难度] / b30 [难度] — 各等级通关进度或前 30 成绩单",
+        "7. 进度 [难度] / b30 [难度] / 打歌奖励 — 通关进度、B30 成绩单与剩余挖矿奖励",
         "8. 榜线 / 榜线预测 — 例如：榜线 100 1000、sk预测",
         "9. 养成：每日挑战 / 角色加成 / 羁绊 [角色] / 队长次数 / cr任务 <角色>",
         "",
@@ -1621,6 +1622,8 @@ def handle_command(
             return p2.handle_leader_count(master_store, conf, av_dir, at_dir, sq)
         if cmd == "cr_missions":
             return p2.handle_cr_missions(arg, master_store, conf, av_dir, at_dir, sq)
+        if cmd == "music_rewards":
+            return p2.handle_music_rewards(master_store, conf, av_dir, at_dir, sq)
     except SuiteLoadError as exc:
         return {"text": str(exc)}
     except RuntimeError as exc:

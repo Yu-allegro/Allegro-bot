@@ -95,10 +95,14 @@ class AllegroQueryP2Tests(unittest.TestCase):
         self.assertFalse(hasattr(SQ2, "BorderHistoryStore"))
         for removed in ("谱面 112 master", "时速", "日速", "sk时速", "sk日速", "sks 30", "skds 3"):
             self.assertIsNone(SQ.handle_command(removed, self.conf, store=self.store), removed)
-        for cmd in ("查箱 25时", "牌子", "榜线预测",
+        for cmd in ("查箱 25时", "牌子", "榜线预测", "打歌奖励",
                     "每日挑战", "角色加成", "羁绊", "队长次数", "cr任务 瑞希"):
             res = SQ.handle_command(cmd, self.conf, store=self.store, border_client=bc)
             self.assertTrue(res["image_bytes"].startswith(b"\x89PNG"), cmd)
+            if cmd == "打歌奖励":
+                self.assertIn("硬币 9,000", res["text"])
+                self.assertIn("水晶 70", res["text"])
+                self.assertIn("评级水晶 110", res["text"])
 
         bc_nopred = SQ.CnBorderClient(
             ttl_sec=90,
