@@ -4,6 +4,7 @@
 
 - **变更**：同步 [src/sekai_query_p2.py](src/sekai_query_p2.py)（`handle_music_rewards()` 与 CN 6.4.0 `compactUserMusicAchievements` / 旧版 `userMusicAchievements` 双格式支持）、[src/query_render_p2.py](src/query_render_p2.py)（`render_music_rewards_card()` 1080px 4 KPI + 3×2 难度网格图卡）、[src/sekai_query.py](src/sekai_query.py)（路由与帮助文本）及 [README.md](README.md)，并在 [tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py) 补充精确扣减断言。
 - **本次实测**：本地全量 `unittest` **29/29 通过**（`2.174s`）。
+- **2026-12-23 溢出修复**：同步 [src/query_render_p2.py](src/query_render_p2.py) 固定 `FC` 进度胶囊边界与自适应字号，防止三位数 `FC`（如 `189/196`、`218/226`）向右溢出面板边框；本地 `29/29` 通过（`2.645s`）。
 
 ## 2026-12-23 同步 `/查箱` 花前+花后卡面缩略图与磁盘缓存
 

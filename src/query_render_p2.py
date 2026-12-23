@@ -884,12 +884,15 @@ def render_music_rewards_card(
                 # Column X anchors inside panel (~316px wide)
                 x_lv = px0 + 8
                 x_coin = px0 + 132
-                x_jewel = px0 + 190
-                x_piece = px0 + 236
-                x_fc = px1 - 38
+                x_jewel = px0 + 186
+                x_piece = px0 + 230
+                fc_x0 = px0 + 240
+                fc_x1 = px1 - 8
+                fc_w = fc_x1 - fc_x0
+                x_fc = (fc_x0 + fc_x1) / 2.0
 
                 _CR._draw_pill(draw, px0 + 8, cur_y + 20, d_label, _CR._find_font(13, bold=True),
-                               d_col, fg=(255, 255, 255), height=22, radius=6, min_width=64)
+                               d_col, fg=(255, 255, 255), pad_x=8, height=22, radius=6, min_width=64)
                 _CR._draw_text_aligned(draw, x_coin, cur_y + 20, "硬币", f_col_hdr, (186, 132, 24), h_align="right")
                 _CR._draw_text_aligned(draw, x_jewel, cur_y + 20, "水晶", f_col_hdr, (36, 140, 198), h_align="right")
                 _CR._draw_text_aligned(draw, x_piece, cur_y + 20, "碎片", f_col_hdr, (192, 76, 128), h_align="right")
@@ -902,7 +905,7 @@ def render_music_rewards_card(
                         draw.rounded_rectangle((px0 + 6, ry, px1 - 6, ry + row_h_item - 3), radius=6, fill=(255, 255, 255))
                     cy_row = ry + (row_h_item - 3) / 2.0
                     _CR._draw_pill(draw, x_lv, cy_row, f"Lv.{lv.get('level', 0)}", f_lv,
-                                   d_col, fg=(255, 255, 255), height=20, radius=5, min_width=48)
+                                   d_col, fg=(255, 255, 255), pad_x=6, height=20, radius=5, min_width=48)
                     c_v = int(lv.get("coin") or 0)
                     j_v = int(lv.get("jewel") or 0)
                     p_v = int(lv.get("piece") or 0)
@@ -915,10 +918,13 @@ def render_music_rewards_card(
                     _CR._draw_text_aligned(draw, x_piece, cy_row, _QR._fmt_int(p_v), f_num,
                                            (198, 72, 126) if p_v > 0 else (164, 172, 186), h_align="right")
                     is_all_fc = fc_tot > 0 and fc_done >= fc_tot
-                    _CR._draw_pill(draw, x_fc - 28, cy_row, f"{fc_done}/{fc_tot}", f_fc,
-                                   (220, 246, 228) if is_all_fc else _CR._mix_color(d_col, (255, 255, 255), 0.84),
-                                   fg=(36, 142, 74) if is_all_fc else _CR._darken_color(d_col, 0.72),
-                                   height=19, radius=5, min_width=56)
+                    fc_bg = (220, 246, 228) if is_all_fc else _CR._mix_color(d_col, (255, 255, 255), 0.84)
+                    fc_fg = (36, 142, 74) if is_all_fc else _CR._darken_color(d_col, 0.72)
+                    draw.rounded_rectangle((fc_x0, round(cy_row - 10), fc_x1, round(cy_row + 10)), radius=5, fill=fc_bg)
+                    fc_txt = f"{fc_done}/{fc_tot}"
+                    f_fc_fit, fc_fitted = _CR._fit_font(draw, fc_txt, max(36, fc_w - 8),
+                                                        start_size=12, min_size=10, bold=True)
+                    _CR._draw_text_aligned(draw, x_fc, cy_row, fc_fitted, f_fc_fit, fc_fg, h_align="center")
                     ry += row_h_item
 
                 # Panel total row
@@ -928,14 +934,19 @@ def render_music_rewards_card(
                                        fill=_CR._mix_color(d_col, (255, 255, 255), 0.78))
                 cy_t = ty + 13
                 _CR._draw_pill(draw, x_lv, cy_t, "总计", f_lv, d_col, fg=(255, 255, 255),
-                               height=20, radius=5, min_width=48)
-                _CR._draw_text_aligned(draw, x_coin, cy_t, _QR._fmt_int(dtot.get("coin", 0)), f_num,
+                               pad_x=6, height=20, radius=5, min_width=48)
+                coin_tot_txt = _QR._fmt_int(dtot.get("coin", 0))
+                f_ctot, fitted_ctot = _CR._fit_font(draw, coin_tot_txt, 74, start_size=13, min_size=10, bold=True)
+                _CR._draw_text_aligned(draw, x_coin, cy_t, fitted_ctot, f_ctot,
                                        (170, 110, 12), h_align="right")
                 _CR._draw_text_aligned(draw, x_jewel, cy_t, _QR._fmt_int(dtot.get("jewel", 0)), f_num,
                                        (22, 118, 176), h_align="right")
                 _CR._draw_text_aligned(draw, x_piece, cy_t, _QR._fmt_int(dtot.get("piece", 0)), f_num,
                                        (176, 56, 108), h_align="right")
-                _CR._draw_text_aligned(draw, x_fc, cy_t, f"{dtot.get('fc', 0)}/{dtot.get('total', 0)}", f_fc,
+                fc_tot_txt = f"{dtot.get('fc', 0)}/{dtot.get('total', 0)}"
+                f_fctot, fitted_fctot = _CR._fit_font(draw, fc_tot_txt, max(36, fc_w - 4),
+                                                      start_size=12, min_size=10, bold=True)
+                _CR._draw_text_aligned(draw, x_fc, cy_t, fitted_fctot, f_fctot,
                                        _CR._darken_color(d_col, 0.72), h_align="center")
             cur_y += ph + row_gap
 
