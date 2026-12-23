@@ -679,9 +679,12 @@ def _card_stats(card: dict[str, Any]) -> dict[str, int]:
     return {}
 
 
-def _build_best_music_status(suite: dict[str, Any]) -> dict[tuple[int, str], dict[str, Any]]:
-    """Deduplicate userMusicResults across playTypes keeping the best status and score."""
-    best: dict[tuple[int, str], dict[str, Any]] = {}
+def _iter_music_results(suite: dict[str, Any]):
+    """Yield normalized (music_id, difficulty, play_result, high_score, fc, ap) rows.
+
+    Supports both legacy dict-list ``userMusicResults`` and CN 6.4.0 columnar
+    ``compactUserMusicResults`` (with ``__ENUM__`` or ``enums`` lookup tables).
+    """
     for row in suite.get("userMusicResults") or ():
         if not isinstance(row, dict):
             continue
@@ -689,12 +692,59 @@ def _build_best_music_status(suite: dict[str, Any]) -> dict[tuple[int, str], dic
         diff = str(row.get("musicDifficultyType") or row.get("musicDifficulty") or "").strip().lower()
         if mid is None or not diff:
             continue
-        key = (int(mid), diff)
-        hs = int(row.get("highScore") or 0)
-        pr = str(row.get("playResult") or "").strip().lower()
-        if row.get("fullPerfectFlg") or pr == "full_perfect":
+        yield (
+            int(mid),
+            diff,
+            str(row.get("playResult") or "").strip().lower(),
+            int(row.get("highScore") or 0),
+            bool(row.get("fullComboFlg")),
+            bool(row.get("fullPerfectFlg")),
+        )
+
+    compact = suite.get("compactUserMusicResults")
+    if isinstance(compact, dict):
+        enums = compact.get("__ENUM__") or compact.get("enums") or {}
+        if not isinstance(enums, dict):
+            enums = {}
+        diff_enum = enums.get("musicDifficultyType") or ()
+        pr_enum = enums.get("playResult") or ()
+        mids = compact.get("musicId") or ()
+        diffs = compact.get("musicDifficultyType") or ()
+        prs = compact.get("playResult") or ()
+        scores = compact.get("highScore") or ()
+        fcs = compact.get("fullComboFlg") or ()
+        aps = compact.get("fullPerfectFlg") or ()
+        n = min(len(mids), len(diffs))
+        for i in range(n):
+            mid = mids[i]
+            if mid is None:
+                continue
+            d_raw = diffs[i]
+            if isinstance(d_raw, int) and not isinstance(d_raw, bool) and 0 <= d_raw < len(diff_enum):
+                diff = str(diff_enum[d_raw] or "").strip().lower()
+            else:
+                diff = str(d_raw or "").strip().lower()
+            if not diff:
+                continue
+            pr_raw = prs[i] if i < len(prs) else ""
+            if isinstance(pr_raw, int) and not isinstance(pr_raw, bool) and 0 <= pr_raw < len(pr_enum):
+                pr = str(pr_enum[pr_raw] or "").strip().lower()
+            else:
+                pr = str(pr_raw or "").strip().lower()
+            hs = int(scores[i] or 0) if i < len(scores) else 0
+            fc = bool(fcs[i]) if i < len(fcs) else False
+            ap = bool(aps[i]) if i < len(aps) else False
+            yield (int(mid), diff, pr, hs, fc, ap)
+
+
+def _build_best_music_status(suite: dict[str, Any]) -> dict[tuple[int, str], dict[str, Any]]:
+    """Deduplicate music results across playTypes keeping the best status and score."""
+    best: dict[tuple[int, str], dict[str, Any]] = {}
+    for mid, diff, pr, hs, fc, ap in _iter_music_results(suite):
+        key = (mid, diff)
+        if ap or pr == "full_perfect":
             st = "ap"
-        elif row.get("fullComboFlg") or pr == "full_combo":
+        elif fc or pr == "full_combo":
             st = "fc"
         elif pr == "clear" or (hs > 0 and pr != "not_clear"):
             st = "clear"

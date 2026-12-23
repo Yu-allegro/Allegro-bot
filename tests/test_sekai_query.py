@@ -202,6 +202,33 @@ class AllegroQueryTests(unittest.TestCase):
         for bad in ("userGamedata", "parts_name", "suite-latest.bin", "`"):
             self.assertNotIn(bad, res["text"])
 
+    def test_compact_user_music_results_support(self):
+        base = _sample_suite()
+        base.pop("userMusicResults", None)
+        base["compactUserMusicResults"] = {
+            "__ENUM__": {
+                "playType": ["solo", "multi"],
+                "playResult": ["full_perfect", "full_combo", "clear", "not_clear"],
+                "musicDifficultyType": ["easy", "normal", "hard", "expert", "master", "append"],
+            },
+            "musicId": [112, 112],
+            "musicDifficultyType": [4, 4],
+            "playType": [0, 1],
+            "playResult": [2, 0],
+            "highScore": [2500000, 1800000],
+            "fullComboFlg": [False, True],
+            "fullPerfectFlg": [False, True],
+        }
+        self.assertEqual(SQ._build_best_music_status(base)[(112, "master")], {"status": "ap", "high_score": 2500000})
+        compact_p = self.root / "compact_suite.json"
+        compact_p.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
+        cconf = dict(self.conf, query_suite_path=str(compact_p))
+        for cmd in ("个人信息", "进度 master", "b30"):
+            res = SQ.handle_command(cmd, cconf, store=self.store)
+            self.assertTrue(res["image_bytes"].startswith(b"\x89PNG"), cmd)
+            if cmd == "b30":
+                self.assertIn("32.00", res["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

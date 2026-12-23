@@ -1,5 +1,10 @@
 # Allegro-bot 交接文档
 
+## 2026-12-23 同步适配国服 6.4.0 紧凑列式打歌成绩 `compactUserMusicResults`
+
+- **变更**：同步 [src/sekai_query.py](src/sekai_query.py) 新增 `_iter_music_results()` 解析 `compactUserMusicResults`（兼容 `__ENUM__` / `enums`），恢复 `个人信息` 各难度打歌统计、`进度` 与 `b30`；在 [tests/test_sekai_query.py](tests/test_sekai_query.py) 新增 `test_compact_user_music_results_support`。
+- **本次实测**：本地全量 `unittest` **28/28 通过**（`2.109s`）。
+
 ## 2026-12-23 同步修复局部国服快照缺少 `userGamedata` 导致空图
 
 - **变更**：同步 [src/sekai_query.py](src/sekai_query.py) 的 `load_cn_suite()` 完整性校验（缺少或空 `userGamedata` 时直接提示「当前同步到的个人数据不完整」，不再渲染全 `0` 空图）；在 [tests/test_sekai_query.py](tests/test_sekai_query.py) 新增 `test_partial_suite_rejected_cleanly`。
