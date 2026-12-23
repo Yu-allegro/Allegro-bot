@@ -122,6 +122,45 @@ class AllegroQueryP2Tests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(list(tmp_dir.glob("q_*")), [])
 
+    def test_card_box_dual_thumbnails_and_url_helpers(self):
+        import io
+        from PIL import Image
+        from src import query_render_p2 as QR2
+
+        self.assertEqual(
+            SQ.card_thumb_urls("res026_no052", trained=False)[0],
+            "https://storage.exmeaning.com/sekai-cn-assets/thumbnail/chara/res026_no052_normal.webp",
+        )
+        self.assertEqual(
+            SQ.card_thumb_urls("res026_no052", trained=True)[0],
+            "https://storage.exmeaning.com/sekai-cn-assets/thumbnail/chara/res026_no052_after_training.webp",
+        )
+        p_norm = self.root / "t_norm.png"
+        p_tr = self.root / "t_tr.png"
+        Image.new("RGBA", (128, 128), (220, 70, 90, 255)).save(p_norm)
+        Image.new("RGBA", (128, 128), (60, 140, 235, 255)).save(p_tr)
+        cards = [
+            {"id": 101, "character_id": 20, "title": "双图持有", "rarity": "rarity_4", "attr": "mysterious",
+             "owned": True, "level": 60, "master_rank": 5, "has_trained": True,
+             "normal_thumb": str(p_norm), "trained_thumb": str(p_tr)},
+            {"id": 102, "character_id": 20, "title": "双图未持有", "rarity": "rarity_4", "attr": "cute",
+             "owned": False, "has_trained": True,
+             "normal_thumb": str(p_norm), "trained_thumb": str(p_tr)},
+            {"id": 103, "character_id": 5, "title": "单图生日", "rarity": "rarity_birthday", "attr": "happy",
+             "owned": True, "level": 60, "has_trained": False, "normal_thumb": str(p_norm)},
+            {"id": 104, "character_id": 20, "title": "兜底头像", "rarity": "rarity_4", "attr": "cool",
+             "owned": True, "level": 60, "has_trained": True},
+        ]
+        b_with = QR2.render_card_box({"name": "玩家", "cards": cards, "owned_count": 3, "total_count": 4})
+        b_without = QR2.render_card_box({"name": "玩家", "cards": [dict(c, normal_thumb=None, trained_thumb=None) for c in cards], "owned_count": 3, "total_count": 4})
+        self.assertNotEqual(b_with, b_without)
+        with Image.open(io.BytesIO(b_with)) as im:
+            self.assertEqual(im.width, 1080)
+            left_px = im.getpixel((90, 230))
+            right_px = im.getpixel((175, 230))
+            self.assertGreater(left_px[0], left_px[2] + 50)
+            self.assertGreater(right_px[2], right_px[0] + 50)
+
 
 if __name__ == "__main__":
     unittest.main()

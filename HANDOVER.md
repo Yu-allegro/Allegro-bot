@@ -1,5 +1,10 @@
 # Allegro-bot 交接文档
 
+## 2026-12-23 同步 `/查箱` 花前+花后卡面缩略图与磁盘缓存
+
+- **变更**：同步 [src/query_render.py](src/query_render.py)、[src/query_render_p2.py](src/query_render_p2.py)、[src/sekai_query.py](src/sekai_query.py)、[src/sekai_query_p2.py](src/sekai_query_p2.py)（支持 CN→JP 双镜像回退、并发预取、`thumbs/` 原子磁盘缓存，以及 `/查箱` 并排 `78×78` 花前+花后缩略图与未持有柔和灰度效果；`/查卡` 同步接入高清卡面），并在 [tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py) 新增双缩略图与 URL 辅助单测。
+- **本次实测**：本地全量 `unittest` **29/29 通过**（`3.416s`）。
+
 ## 2026-12-23 同步适配国服 6.4.0 紧凑列式打歌成绩 `compactUserMusicResults`
 
 - **变更**：同步 [src/sekai_query.py](src/sekai_query.py) 新增 `_iter_music_results()` 解析 `compactUserMusicResults`（兼容 `__ENUM__` / `enums`），恢复 `个人信息` 各难度打歌统计、`进度` 与 `b30`；在 [tests/test_sekai_query.py](tests/test_sekai_query.py) 新增 `test_compact_user_music_results_support`。

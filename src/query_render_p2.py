@@ -66,6 +66,50 @@ def _draw_desaturated_avatar(
     canvas.alpha_composite(desat, (x, y))
 
 
+def _load_card_thumb(
+    source: Any,
+    size: int,
+    owned: bool,
+    allow_remote: bool = False,
+    cache_dir: Path | None = None,
+) -> Image.Image | None:
+    if not source:
+        return None
+    raw_img: Image.Image | None = None
+    if isinstance(source, (tuple, list)):
+        if allow_remote:
+            raw_img = _QR._fetch_remote_image(source, cache_dir=cache_dir)
+    else:
+        s = str(source)
+        if s.startswith(("http://", "https://")):
+            if allow_remote:
+                raw_img = _QR._fetch_remote_image(s, cache_dir=cache_dir)
+        else:
+            p = Path(s)
+            if p.is_file():
+                try:
+                    with Image.open(p) as im:
+                        raw_img = im.convert("RGBA")
+                except Exception:
+                    raw_img = None
+    if raw_img is None:
+        return None
+    sw, sh = raw_img.size
+    scale = max(size / max(1, sw), size / max(1, sh))
+    nw, nh = max(size, int(round(sw * scale))), max(size, int(round(sh * scale)))
+    resized = raw_img.resize((nw, nh), Image.Resampling.LANCZOS)
+    cropped = resized.crop(((nw - size) // 2, (nh - size) // 2, (nw - size) // 2 + size, (nh - size) // 2 + size))
+    if not owned:
+        _, _, _, a = cropped.split()
+        gray = cropped.convert("L")
+        muted = Image.eval(gray, lambda v: min(255, int(v * 0.70 + 62)))
+        dim_a = Image.eval(a, lambda v: int(v * 0.85))
+        cropped = Image.merge("RGBA", (muted, muted, muted, dim_a))
+    rounded = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    rounded.paste(cropped, (0, 0), _CR._round_mask((size, size), 10))
+    return rounded
+
+
 def render_card_box(
     data: dict[str, Any],
     avatar_dir: str | Path | None = None,
@@ -73,10 +117,21 @@ def render_card_box(
     out_path: str | Path | None = None,
     allow_remote: bool = False,
 ) -> bytes | Path:
-    """Render 5-column card box grid marking owned vs muted-gray unowned cards."""
-    del attr_dir, allow_remote
+    """Render 5-column card box grid with untrained/trained thumbnails and owned state."""
+    del attr_dir
     av_dir = Path(avatar_dir) if avatar_dir is not None else None
+    cache_dir = Path(data["thumb_cache_dir"]) if data.get("thumb_cache_dir") else None
     cards = list(data.get("cards") or [])[:40]
+    if allow_remote:
+        remote_sources: list[Any] = []
+        for c in cards:
+            if c.get("normal_thumb"):
+                remote_sources.append(c["normal_thumb"])
+            if c.get("trained_thumb") and (c.get("has_trained") or c.get("trained_thumb")):
+                remote_sources.append(c["trained_thumb"])
+        if remote_sources:
+            _QR._prefetch_remote_images(remote_sources, cache_dir=cache_dir, max_workers=8)
+
     owned_cnt = int(data.get("owned_count") or 0)
     total_cnt = int(data.get("total_count") or len(cards))
     pct = (owned_cnt * 100.0 / total_cnt) if total_cnt > 0 else 0.0
@@ -84,7 +139,8 @@ def render_card_box(
 
     cols = 5
     rows = max(1, math.ceil(max(1, len(cards)) / cols))
-    tile_h, gx, gy = 148, 12, 12
+    tile_h, gx, gy = 176, 12, 12
+    thumb_sz = 78
     header_h = 112
     body_h = PAD * 2 + rows * tile_h + (rows - 1) * gy
     footer_h = 46
@@ -124,18 +180,41 @@ def render_card_box(
             # Top attribute stripe
             stripe_col = a_col if owned else (196, 202, 214)
             draw.rounded_rectangle((x0 + 8, y0 + 6, x1 - 8, y0 + 11), radius=3, fill=stripe_col)
-
-            _draw_desaturated_avatar(canvas, c.get("character_id"), round(cx - 29), y0 + 18, 58, av_dir,
-                                     fallback_label=str(c.get("character") or ""), accent=a_col, owned=owned)
-            draw = ImageDraw.Draw(canvas)
-            _CR._draw_pill(draw, x0 + 8, y0 + 28, r_txt, _CR._find_font(13, bold=True),
+            _CR._draw_pill(draw, x0 + 8, y0 + 24, r_txt, _CR._find_font(13, bold=True),
                            r_col if owned else (178, 184, 196), fg=(255, 255, 255), pad_x=6, height=20, radius=6)
-            _CR._draw_text_aligned(draw, x1 - 8, y0 + 28, f"#{c.get('id', '')}",
+            _CR._draw_text_aligned(draw, x1 - 8, y0 + 24, f"#{c.get('id', '')}",
                                    _CR._find_font(13, bold=False), TEXT_MUTED, h_align="right")
+
+            t_norm = _load_card_thumb(c.get("normal_thumb"), thumb_sz, owned,
+                                      allow_remote=allow_remote, cache_dir=cache_dir)
+            want_trained = bool(c.get("has_trained")) or bool(c.get("trained_thumb"))
+            t_tr = (_load_card_thumb(c.get("trained_thumb"), thumb_sz, owned,
+                                     allow_remote=allow_remote, cache_dir=cache_dir)
+                    if want_trained else None)
+            frame_col = _CR._mix_color(a_col, (255, 255, 255), 0.25) if owned else (204, 210, 222)
+            ty = y0 + 40
+            if t_norm is not None and t_tr is not None:
+                lx = x0 + 11
+                rx = x1 - 11 - thumb_sz
+                canvas.alpha_composite(t_norm, (lx, ty))
+                canvas.alpha_composite(t_tr, (rx, ty))
+                draw = ImageDraw.Draw(canvas)
+                draw.rounded_rectangle((lx, ty, lx + thumb_sz - 1, ty + thumb_sz - 1), radius=10, outline=frame_col, width=1)
+                draw.rounded_rectangle((rx, ty, rx + thumb_sz - 1, ty + thumb_sz - 1), radius=10, outline=frame_col, width=1)
+            elif t_norm is not None or t_tr is not None:
+                only = t_norm if t_norm is not None else t_tr
+                ox = round(cx - thumb_sz / 2.0)
+                canvas.alpha_composite(only, (ox, ty))
+                draw = ImageDraw.Draw(canvas)
+                draw.rounded_rectangle((ox, ty, ox + thumb_sz - 1, ty + thumb_sz - 1), radius=10, outline=frame_col, width=1)
+            else:
+                _draw_desaturated_avatar(canvas, c.get("character_id"), round(cx - 32), y0 + 47, 64, av_dir,
+                                         fallback_label=str(c.get("character") or ""), accent=a_col, owned=owned)
+                draw = ImageDraw.Draw(canvas)
 
             f_ct, fitted_ct = _CR._fit_font(draw, str(c.get("title") or "未命名"), int(tw - 14),
                                             start_size=15, min_size=13, bold=True)
-            _CR._draw_text_aligned(draw, cx, y0 + 96, fitted_ct, f_ct,
+            _CR._draw_text_aligned(draw, cx, y0 + 134, fitted_ct, f_ct,
                                    TEXT_DARK if owned else (146, 152, 166), h_align="center")
             if owned:
                 st_txt = f"Lv.{c.get('level', '-')}"
@@ -145,7 +224,7 @@ def render_card_box(
             else:
                 st_txt = "未持有"
                 st_col = (156, 162, 176)
-            _CR._draw_text_aligned(draw, cx, y0 + 124, st_txt, _CR._find_font(14, bold=True), st_col, h_align="center")
+            _CR._draw_text_aligned(draw, cx, y0 + 158, st_txt, _CR._find_font(14, bold=True), st_col, h_align="center")
 
     _QR._draw_footer(canvas, y_body + body_h, footer_h, sync_time=str(data.get("sync_time") or ""))
     return _QR._save_or_bytes(canvas, out_path)

@@ -38,6 +38,33 @@ DEFAULT_BORDER_URLS = (
     ("社区公开榜线", "https://rk.exmeaning.com/public/event/{event_id}/latest?region=cn"),
     ("社区备用榜线", "https://sekaibangdan.exmeaning.com/api/public/v1/cndata/{event_id}"),
 )
+DEFAULT_ASSET_BASES = (
+    "https://storage.exmeaning.com/sekai-cn-assets",
+    "https://storage.exmeaning.com/sekai-jp-assets",
+)
+
+
+def card_thumb_urls(assetbundle: str, trained: bool = False) -> tuple[str, ...]:
+    ab = str(assetbundle or "").strip()
+    if not ab:
+        return ()
+    suffix = "after_training" if trained else "normal"
+    return tuple(f"{b}/thumbnail/chara/{ab}_{suffix}.webp" for b in DEFAULT_ASSET_BASES)
+
+
+def card_art_urls(assetbundle: str, trained: bool = False) -> tuple[str, ...]:
+    ab = str(assetbundle or "").strip()
+    if not ab:
+        return ()
+    fname = "card_after_training" if trained else "card_normal"
+    return tuple(f"{b}/character/member/{ab}/{fname}.webp" for b in DEFAULT_ASSET_BASES)
+
+
+def _thumb_cache_dir(conf: dict[str, Any]) -> str:
+    if not conf.get("query_remote_assets", False):
+        return ""
+    base = conf.get("query_master_dir") or (BASE_DIR / "data" / "cn_master")
+    return str(Path(base) / "thumbs")
 DEFAULT_BORDER_RANKS = (100, 200, 500, 1000, 2000, 5000, 10000)
 
 CHARACTER_INFO: dict[int, tuple[str, str, str]] = {
@@ -840,6 +867,9 @@ def _handle_card(arg: str, store: CnMasterStore, conf: dict[str, Any], av_dir, a
         sid = card.get("cardSupplyId")
         sup_lbl = SUPPLY_LABELS.get(int(sid), "") if sid is not None else ""
         rarity = str(card.get("cardRarityType") or "")
+        has_trained = rarity in ("rarity_3", "rarity_4")
+        allow_remote = bool(conf.get("query_remote_assets", False))
+        ab = str(card.get("assetbundleName") or "").strip()
         payload = {
             "card_id": card.get("id"),
             "character_id": cid,
@@ -853,10 +883,13 @@ def _handle_card(arg: str, store: CnMasterStore, conf: dict[str, Any], av_dir, a
             "stats": _card_stats(card),
             "skill_name": str((sk or {}).get("name") or card.get("gachaPhrase") or "暂无技能名称"),
             "skill_desc": format_skill_description(sk, level=4),
-            "has_trained": rarity in ("rarity_3", "rarity_4"),
+            "has_trained": has_trained,
+            "normal_img": card_art_urls(ab, trained=False) if (allow_remote and ab) else None,
+            "trained_img": card_art_urls(ab, trained=True) if (allow_remote and ab and has_trained) else None,
+            "thumb_cache_dir": _thumb_cache_dir(conf),
         }
         img = _QR.render_card_detail(payload, avatar_dir=av_dir, attr_dir=at_dir,
-                                     allow_remote=bool(conf.get("query_remote_assets", False)))
+                                     allow_remote=allow_remote)
         caption = f"#{payload['card_id']} {payload['title']}（{ch_name} · {RARITY_DISPLAY.get(rarity, rarity)}）"
         return {"image_bytes": img, "image_name": f"card_{payload['card_id']}.png", "text": caption}
 

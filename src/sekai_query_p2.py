@@ -142,6 +142,7 @@ def handle_box(arg: str, store, conf: dict[str, Any], av_dir, at_dir, sq) -> dic
             want_char = sq.CHARACTER_ALIASES[tl]
             filter_parts.append(sq.CHARACTER_INFO[want_char][1])
 
+    allow_remote = bool(conf.get("query_remote_assets", False))
     cards = sorted(store.get_table("cards"), key=lambda c: (int(c.get("releaseAt") or 0), int(c.get("id") or 0)), reverse=True)
     matched = []
     owned_cnt = 0
@@ -162,16 +163,22 @@ def handle_box(arg: str, store, conf: dict[str, Any], av_dir, at_dir, sq) -> dic
             continue
         if is_owned:
             owned_cnt += 1
+        rarity = str(c.get("cardRarityType") or "")
+        has_trained = rarity in ("rarity_3", "rarity_4")
+        ab = str(c.get("assetbundleName") or "").strip()
         matched.append({
             "id": card_id,
             "character_id": cid,
             "character": sq.CHARACTER_INFO.get(cid, ("", "", ""))[1],
             "title": str(c.get("prefix") or "未命名"),
-            "rarity": str(c.get("cardRarityType") or ""),
+            "rarity": rarity,
             "attr": str(c.get("attr") or ""),
             "owned": is_owned,
             "level": (uc or {}).get("level") or "-",
             "master_rank": int((uc or {}).get("masterRank") or 0),
+            "has_trained": has_trained,
+            "normal_thumb": sq.card_thumb_urls(ab, trained=False) if (allow_remote and ab) else None,
+            "trained_thumb": sq.card_thumb_urls(ab, trained=True) if (allow_remote and ab and has_trained) else None,
         })
 
     payload = {
@@ -181,8 +188,9 @@ def handle_box(arg: str, store, conf: dict[str, Any], av_dir, at_dir, sq) -> dic
         "owned_count": owned_cnt,
         "total_count": len(matched),
         "sync_time": sync_time,
+        "thumb_cache_dir": sq._thumb_cache_dir(conf),
     }
-    img = _QR2.render_card_box(payload, avatar_dir=av_dir, attr_dir=at_dir)
+    img = _QR2.render_card_box(payload, avatar_dir=av_dir, attr_dir=at_dir, allow_remote=allow_remote)
     return {"image_bytes": img, "image_name": "card_box.png",
             "text": f"{name} 查箱（{payload['filter_label']}）：持有 {owned_cnt}/{len(matched)}"}
 
