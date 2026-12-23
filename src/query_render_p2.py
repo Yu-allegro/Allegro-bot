@@ -237,16 +237,29 @@ def render_honors_card(
     out_path: str | Path | None = None,
     allow_remote: bool = False,
 ) -> bytes | Path:
-    """Render player honor/title summary & list card."""
-    del avatar_dir, attr_dir, allow_remote
+    """Render player honor/title summary & game-styled badge list card."""
+    del attr_dir
+    av_dir = Path(avatar_dir) if avatar_dir is not None else None
+    cache_dir = data.get("thumb_cache_dir") or None
     accent = (218, 158, 42)
     items = list(data.get("items") or [])[:16]
     rarity_counts = data.get("rarity_counts") or {}
     type_counts = data.get("type_counts") or {}
 
+    if allow_remote and items:
+        urls_to_fetch: list[Any] = []
+        for it in items:
+            if it.get("bg_urls"):
+                urls_to_fetch.append(it["bg_urls"])
+            if it.get("rank_urls"):
+                urls_to_fetch.append(it["rank_urls"])
+        if urls_to_fetch:
+            _QR._prefetch_remote_images(urls_to_fetch, cache_dir=cache_dir)
+
+    row_h = 70
     header_h = 114
     summary_h = 92
-    list_h = 62 + max(1, len(items)) * 56 + 14
+    list_h = 62 + max(1, len(items)) * row_h + 14
     footer_h = 46
     y_hdr = M
     y_sum = y_hdr + header_h + 16
@@ -284,28 +297,45 @@ def render_honors_card(
                            _CR._find_font(20, bold=True), TEXT_DARK, h_align="left")
     ry = y_list + 56
     if not items:
-        _CR._draw_text_aligned(draw, W / 2.0, ry + 18, "没有找到符合条件的称号",
+        _CR._draw_text_aligned(draw, W / 2.0, ry + 20, "没有找到符合条件的称号",
                                _CR._find_font(20, bold=False), TEXT_MUTED, h_align="center")
     else:
         for idx, it in enumerate(items):
             if idx % 2 == 1:
-                draw.rounded_rectangle((M + 14, ry, W - M - 14, ry + 50), radius=9, fill=PANEL_TINT)
+                ImageDraw.Draw(canvas).rounded_rectangle((M + 14, ry, W - M - 14, ry + row_h - 6), radius=10, fill=PANEL_TINT)
+            badge = _QR.render_honor_badge(dict(it, is_sub=False), (248, 52),
+                                           allow_remote=allow_remote, cache_dir=cache_dir, avatar_dir=av_dir)
+            canvas.alpha_composite(badge, (M + PAD, ry + 6))
+
+            draw = ImageDraw.Draw(canvas)
             r_raw = str(it.get("rarity") or "low")
             r_lbl, r_col = _HONOR_RARITY_STYLE.get(r_raw, (str(it.get("rarity_label") or "铜"), (150, 160, 178)))
-            draw.rounded_rectangle((M + PAD, ry + 8, M + PAD + 6, ry + 42), radius=3, fill=r_col)
-            _CR._draw_pill(draw, M + PAD + 14, ry + 25, r_lbl, _CR._find_font(15, bold=True),
-                           r_col, fg=(255, 255, 255), height=26, radius=7, min_width=40)
-            _CR._draw_pill(draw, M + PAD + 62, ry + 25, f"Lv.{it.get('level', 1)}",
-                           _CR._find_font(15, bold=True), _CR._mix_color(r_col, (255, 255, 255), 0.84),
-                           fg=_CR._darken_color(r_col, 0.72), height=26, radius=7, min_width=58)
-            f_hn, fitted_hn = _CR._fit_font(draw, str(it.get("name") or "未命名称号"), 340,
+            tx = M + PAD + 266
+            px = tx
+            pw_r, _ = _CR._draw_pill(draw, px, ry + 21, r_lbl, _CR._find_font(14, bold=True),
+                                     r_col, fg=(255, 255, 255), height=23, radius=6, min_width=36)
+            px += pw_r + 7
+            pw_l, _ = _CR._draw_pill(draw, px, ry + 21, f"Lv.{it.get('level', 1)}",
+                                     _CR._find_font(14, bold=True), _CR._mix_color(r_col, (255, 255, 255), 0.84),
+                                     fg=_CR._darken_color(r_col, 0.72), height=23, radius=6, min_width=52)
+            px += pw_l + 7
+            t_lbl = str(it.get("type_label") or "").strip()
+            if t_lbl:
+                pw_t, _ = _CR._draw_pill(draw, px, ry + 21, t_lbl,
+                                         _CR._find_font(14, bold=False), (232, 236, 246),
+                                         fg=TEXT_BODY, pad_x=9, height=23, radius=6)
+                px += pw_t + 10
+            max_nw = max(120, (W - M - PAD) - px)
+            f_hn, fitted_hn = _CR._fit_font(draw, str(it.get("name") or "未命名称号"), max_nw,
                                             start_size=19, min_size=15, bold=True)
-            _CR._draw_text_aligned(draw, M + PAD + 132, ry + 25, fitted_hn, f_hn, TEXT_DARK, h_align="left")
-            desc = str(it.get("description") or "")
+            _CR._draw_text_aligned(draw, px, ry + 21, fitted_hn, f_hn, TEXT_DARK, h_align="left")
+
+            desc = str(it.get("description") or "").strip()
             if desc:
-                f_hd, fitted_hd = _CR._fit_font(draw, desc, 460, start_size=16, min_size=14, bold=False)
-                _CR._draw_text_aligned(draw, W - M - PAD, ry + 25, fitted_hd, f_hd, TEXT_MUTED, h_align="right")
-            ry += 56
+                f_hd, fitted_hd = _CR._fit_font(draw, desc, (W - M - PAD) - tx,
+                                                start_size=16, min_size=13, bold=False)
+                _CR._draw_text_aligned(draw, tx, ry + 48, fitted_hd, f_hd, TEXT_MUTED, h_align="left")
+            ry += row_h
 
     _QR._draw_footer(canvas, y_list + list_h, footer_h, sync_time=str(data.get("sync_time") or ""))
     return _QR._save_or_bytes(canvas, out_path)
@@ -747,6 +777,44 @@ def render_cr_mission_card(
     return _QR._save_or_bytes(canvas, out_path)
 
 
+def _load_reward_icon(kind: str, size: int, icon_dir: Path | None = None) -> Image.Image | None:
+    stem = "jewel" if kind == "rank_jewel" else kind
+    if stem not in ("coin", "jewel", "piece"):
+        return None
+    dirs = (icon_dir,) if icon_dir is not None else (_CR.BASE_DIR.parent / "道具", _CR.BASE_DIR / "assets" / "icons")
+    path: Path | None = None
+    for d in dirs:
+        if d is None or not d.is_dir():
+            continue
+        for ext in (".png", ".webp"):
+            cand = d / f"{stem}{ext}"
+            if cand.is_file():
+                path = cand
+                break
+        if path is not None:
+            break
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        ckey = f"ricon:{path.resolve()}:{st.st_mtime_ns}:{size}"
+        cached = _QR._THUMB_CACHE.get(ckey)
+        if cached is not None:
+            return cached
+        with Image.open(path) as im:
+            rgba = im.convert("RGBA")
+        sw, sh = rgba.size
+        scale = min(size / max(1, sw), size / max(1, sh))
+        nw, nh = max(1, int(round(sw * scale))), max(1, int(round(sh * scale)))
+        resized = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+        out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        out.alpha_composite(resized, ((size - nw) // 2, (size - nh) // 2))
+        _QR._THUMB_CACHE[ckey] = out
+        return out
+    except Exception:
+        return None
+
+
 def _draw_reward_icon(draw: ImageDraw.ImageDraw, kind: str, cx: float, cy: float, r: float = 13.0) -> None:
     if kind == "coin":
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(246, 200, 68), outline=(204, 144, 24), width=2)
@@ -775,6 +843,7 @@ def render_music_rewards_card(
     """Render 1080px CN remaining music achievement rewards card (4 KPIs + 3x2 grid)."""
     del attr_dir, allow_remote
     av_dir = Path(avatar_dir) if avatar_dir is not None else None
+    icon_dir = Path(data["reward_icon_dir"]) if data.get("reward_icon_dir") else None
     accent = (232, 108, 162)
     totals = data.get("totals") or {}
     diffs = list(data.get("difficulties") or [])
@@ -844,12 +913,17 @@ def render_music_rewards_card(
         kx0 = round(M + PAD + idx * (kpi_w + kpi_gap))
         kx1 = round(kx0 + kpi_w)
         draw.rounded_rectangle((kx0, ky0, kx1, ky1), radius=12, fill=bg_col, outline=bd_col, width=2)
-        _draw_reward_icon(draw, kind, kx0 + 24, (ky0 + ky1) / 2.0 - 8, r=12)
-        _CR._draw_text_aligned(draw, kx0 + 44, ky0 + 20, title,
+        ic_kpi = _load_reward_icon(kind, 28, icon_dir)
+        if ic_kpi is not None:
+            canvas.alpha_composite(ic_kpi, (kx0 + 10, round((ky0 + ky1) / 2.0 - 14)))
+            draw = ImageDraw.Draw(canvas)
+        else:
+            _draw_reward_icon(draw, kind, kx0 + 24, (ky0 + ky1) / 2.0 - 8, r=12)
+        _CR._draw_text_aligned(draw, kx0 + 46, ky0 + 20, title,
                                _CR._find_font(16, bold=True), TEXT_DARK, h_align="left")
-        _CR._draw_text_aligned(draw, kx0 + 44, ky0 + 42, note,
+        _CR._draw_text_aligned(draw, kx0 + 46, ky0 + 42, note,
                                _CR._find_font(13, bold=False), TEXT_MUTED, h_align="left")
-        f_val, fitted_val = _CR._fit_font(draw, _QR._fmt_int(val), int(kpi_w - 104),
+        f_val, fitted_val = _CR._fit_font(draw, _QR._fmt_int(val), int(kpi_w - 106),
                                           start_size=26, min_size=18, bold=True)
         _CR._draw_text_aligned(draw, kx1 - 14, (ky0 + ky1) / 2.0, fitted_val, f_val, col, h_align="right")
 
@@ -891,11 +965,20 @@ def render_music_rewards_card(
                 fc_w = fc_x1 - fc_x0
                 x_fc = (fc_x0 + fc_x1) / 2.0
 
+                ic_coin = _load_reward_icon("coin", 18, icon_dir)
+                ic_jewel = _load_reward_icon("jewel", 18, icon_dir)
+                ic_piece = _load_reward_icon("piece", 18, icon_dir)
                 _CR._draw_pill(draw, px0 + 8, cur_y + 20, d_label, _CR._find_font(13, bold=True),
                                d_col, fg=(255, 255, 255), pad_x=8, height=22, radius=6, min_width=64)
-                _CR._draw_text_aligned(draw, x_coin, cur_y + 20, "硬币", f_col_hdr, (186, 132, 24), h_align="right")
-                _CR._draw_text_aligned(draw, x_jewel, cur_y + 20, "水晶", f_col_hdr, (36, 140, 198), h_align="right")
-                _CR._draw_text_aligned(draw, x_piece, cur_y + 20, "碎片", f_col_hdr, (192, 76, 128), h_align="right")
+                if ic_coin is not None and ic_jewel is not None and ic_piece is not None:
+                    canvas.alpha_composite(ic_coin, (px0 + 105, cur_y + 11))
+                    canvas.alpha_composite(ic_jewel, (px0 + 165, cur_y + 11))
+                    canvas.alpha_composite(ic_piece, (px0 + 211, cur_y + 11))
+                    draw = ImageDraw.Draw(canvas)
+                else:
+                    _CR._draw_text_aligned(draw, x_coin, cur_y + 20, "硬币", f_col_hdr, (186, 132, 24), h_align="right")
+                    _CR._draw_text_aligned(draw, x_jewel, cur_y + 20, "水晶", f_col_hdr, (36, 140, 198), h_align="right")
+                    _CR._draw_text_aligned(draw, x_piece, cur_y + 20, "碎片", f_col_hdr, (192, 76, 128), h_align="right")
                 _CR._draw_text_aligned(draw, x_fc, cur_y + 20, "FC", f_col_hdr, TEXT_MUTED, h_align="center")
 
                 ry = cur_y + panel_hdr_h

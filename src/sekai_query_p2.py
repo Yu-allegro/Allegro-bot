@@ -5,6 +5,7 @@ Command ergonomics referenced from Team-Haruki/HarukiBot-Docs & Team-Haruki/Haru
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -40,6 +41,9 @@ MISSION_TYPE_CN: dict[str, str] = {
 HONOR_TYPE_CN: dict[str, str] = {
     "character": "角色",
     "event": "活动",
+    "limitevent": "限定活动",
+    "limitevent_v2": "限定活动",
+    "sekai_echo": "世界回响",
     "achievement": "成就",
     "bonds": "羁绊",
     "birthday": "生日",
@@ -52,6 +56,287 @@ HONOR_RARITY_CN: dict[str, str] = {
     "highest": "彩",
 }
 _HONOR_RARITY_ORDER = {"highest": 4, "high": 3, "middle": 2, "low": 1}
+_FC_AP_MISSION_MAP: dict[str, tuple[str, bool]] = {
+    "easy_full_combo": ("easy", False),
+    "normal_full_combo": ("normal", False),
+    "hard_full_combo": ("hard", False),
+    "expert_full_combo": ("expert", False),
+    "master_full_combo": ("master", False),
+    "master_full_perfect": ("master", True),
+    "append_full_combo": ("append", False),
+    "append_full_perfect": ("append", True),
+}
+_HONOR_MISSION_LOCK = threading.Lock()
+_HONOR_MISSION_CACHE: dict[str, tuple[tuple[Any, ...], dict[tuple[int, int], str], dict[str, list[str]]]] = {}
+
+
+def _clean_desc(text: Any) -> str:
+    return "".join(part.strip() for part in str(text or "").splitlines() if part.strip())
+
+
+def _file_sig(store, name: str) -> tuple[int, int] | None:
+    md = getattr(store, "master_dir", None)
+    if md is None:
+        return None
+    p = md / f"{name}.json"
+    if not p.is_file():
+        return None
+    st = p.stat()
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _get_honor_mission_index(store) -> tuple[dict[tuple[int, int], str], dict[str, list[str]]]:
+    """Build cached lookup tables to recover CN honors.json collapsed per-level wording."""
+    cache_key = str(getattr(store, "master_dir", id(store)))
+    sig = (_file_sig(store, "honorMissions"), _file_sig(store, "compactResourceBoxDetails"), _file_sig(store, "resourceBoxes"))
+    if any(s is not None for s in sig):
+        with _HONOR_MISSION_LOCK:
+            hit = _HONOR_MISSION_CACHE.get(cache_key)
+            if hit is not None and hit[0] == sig:
+                return hit[1], hit[2]
+
+    hm = store.get_table("honorMissions", required=False) or []
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for m in hm:
+        if isinstance(m, dict) and m.get("honorMissionType"):
+            grouped.setdefault(str(m["honorMissionType"]), []).append(m)
+    by_type: dict[str, list[str]] = {}
+    for mt, lst in grouped.items():
+        lst.sort(key=lambda x: (int(x.get("seq") or 0), int(x.get("requirement") or 0)))
+        by_type[mt] = [_clean_desc(x.get("sentence")) for x in lst]
+
+    box_to_honor: dict[int, tuple[int, int]] = {}
+    rb = store.get_json("compactResourceBoxDetails", required=False) if hasattr(store, "get_json") else None
+    if isinstance(rb, dict):
+        enums = rb.get("__ENUM__") or rb.get("enums") or {}
+        purp_list = enums.get("resourceBoxPurpose") or []
+        type_list = enums.get("resourceType") or []
+        if "mission_reward" in purp_list and "honor" in type_list:
+            p_mission = purp_list.index("mission_reward")
+            t_honor = type_list.index("honor")
+            r_bid = rb.get("resourceBoxId") or ()
+            r_rid = rb.get("resourceId") or ()
+            r_purp = rb.get("resourceBoxPurpose") or ()
+            r_lvl = rb.get("resourceLevel") or ()
+            r_typ = rb.get("resourceType") or ()
+            n_rows = min(len(r_bid), len(r_rid), len(r_purp), len(r_typ))
+            for i in range(n_rows):
+                if r_purp[i] == p_mission and r_typ[i] == t_honor and r_rid[i] is not None:
+                    lv_val = r_lvl[i] if i < len(r_lvl) else None
+                    box_to_honor[int(r_bid[i])] = (int(r_rid[i]), int(lv_val or 1))
+    else:
+        rb_list = store.get_table("resourceBoxes", required=False) or []
+        for b in rb_list:
+            if not isinstance(b, dict):
+                continue
+            if b.get("resourceBoxPurpose") not in ("mission_reward", "honor_mission_reward"):
+                continue
+            bid = b.get("id")
+            if bid is None:
+                continue
+            for d in b.get("details") or ():
+                if isinstance(d, dict) and d.get("resourceType") == "honor" and d.get("resourceId") is not None:
+                    box_to_honor[int(bid)] = (int(d["resourceId"]), int(d.get("resourceLevel") or 1))
+
+    exact_map: dict[tuple[int, int], str] = {}
+    for m in hm:
+        if not isinstance(m, dict):
+            continue
+        sent = _clean_desc(m.get("sentence"))
+        if not sent:
+            continue
+        for rw in m.get("rewards") or ():
+            if not isinstance(rw, dict) or rw.get("resourceBoxId") is None:
+                continue
+            key = box_to_honor.get(int(rw["resourceBoxId"]))
+            if key is not None:
+                exact_map[key] = sent
+
+    new_sig = (_file_sig(store, "honorMissions"), _file_sig(store, "compactResourceBoxDetails"), _file_sig(store, "resourceBoxes"))
+    if any(s is not None for s in new_sig):
+        with _HONOR_MISSION_LOCK:
+            _HONOR_MISSION_CACHE[cache_key] = (new_sig, exact_map, by_type)
+    return exact_map, by_type
+
+
+def resolve_honor_display(
+    honor_id: int,
+    level: int,
+    honors_map: dict[int, dict[str, Any]],
+    groups_map: dict[int, dict[str, Any]],
+    mission_index: tuple[dict[tuple[int, int], str], dict[str, list[str]]],
+    sq,
+    *,
+    allow_remote: bool = False,
+    sub: bool = False,
+    best_music_status: dict[tuple[int, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Resolve one honor with CN per-level wording recovery, rarity, assets, and FC/AP count."""
+    hid = int(honor_id)
+    lv = max(1, int(level or 1))
+    h = honors_map.get(hid) or {}
+    g = groups_map.get(int(h.get("groupId") or 0)) or {}
+    levels = [r for r in (h.get("levels") or ()) if isinstance(r, dict)]
+    lv_row = next((r for r in levels if int(r.get("level") or 0) == lv), None)
+    if lv_row is None and levels:
+        lv_row = levels[-1]
+
+    r_raw = str((lv_row or {}).get("honorRarity") or h.get("honorRarity") or "low").lower()
+    r_lbl = HONOR_RARITY_CN.get(r_raw, "铜")
+    t_raw = str(g.get("honorType") or "achievement").lower()
+    t_lbl = HONOR_TYPE_CN.get(t_raw, "其他")
+
+    lv_ab = str((lv_row or {}).get("assetbundleName") or h.get("assetbundleName") or "").strip()
+    g_bg = str(g.get("backgroundAssetbundleName") or "").strip()
+    bg_ab = g_bg or lv_ab
+    rank_ab = lv_ab if (g_bg and lv_ab) else ""
+
+    raw_descs = {_clean_desc(r.get("description")) for r in levels}
+    is_collapsed = len(levels) > 1 and len(raw_descs) <= 1
+    exact_map, by_type = mission_index
+    desc = ""
+    mtype = str(h.get("honorMissionType") or "")
+    if is_collapsed:
+        desc = exact_map.get((hid, lv), "")
+        if not desc and mtype and mtype in by_type:
+            seq_list = by_type[mtype]
+            if 1 <= lv <= len(seq_list):
+                desc = seq_list[lv - 1]
+    if not desc:
+        desc = _clean_desc((lv_row or {}).get("description"))
+    if not desc and levels:
+        desc = _clean_desc(levels[-1].get("description"))
+
+    fc_ap_count: int | None = None
+    fc_ap_tag = ""
+    if best_music_status is not None and mtype in _FC_AP_MISSION_MAP:
+        want_diff, want_ap = _FC_AP_MISSION_MAP[mtype]
+        fc_ap_tag = "AP" if want_ap else "FC"
+        if want_ap:
+            fc_ap_count = sum(1 for (_, dk), rec in best_music_status.items() if dk == want_diff and rec.get("status") == "ap")
+        else:
+            fc_ap_count = sum(1 for (_, dk), rec in best_music_status.items() if dk == want_diff and rec.get("status") in ("fc", "ap"))
+
+    return {
+        "id": hid,
+        "name": str(h.get("name") or f"称号 #{hid}").strip(),
+        "level": lv,
+        "max_level": len(levels) or lv,
+        "rarity": r_raw,
+        "rarity_label": r_lbl,
+        "type": t_raw,
+        "type_label": t_lbl,
+        "description": desc,
+        "is_bonds": False,
+        "is_sub": bool(sub),
+        "bg_urls": sq.honor_bg_urls(bg_ab, sub=sub) if (allow_remote and bg_ab) else (),
+        "rank_urls": sq.honor_rank_urls(rank_ab, sub=sub) if (allow_remote and rank_ab) else (),
+        "fc_ap_count": fc_ap_count,
+        "fc_ap_tag": fc_ap_tag,
+    }
+
+
+def resolve_profile_honors(
+    suite: dict[str, Any],
+    store,
+    conf: dict[str, Any],
+    sq,
+    *,
+    best_music_status: dict[tuple[int, str], dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve up to 3 equipped userProfileHonors slots (normal & bonds)."""
+    raw_slots = [r for r in (suite.get("userProfileHonors") or ()) if isinstance(r, dict) and r.get("honorId") is not None]
+    if not raw_slots:
+        return []
+    raw_slots.sort(key=lambda r: int(r.get("seq") or 99))
+    raw_slots = raw_slots[:3]
+
+    allow_remote = bool(conf.get("query_remote_assets", False))
+    honors_map = {int(h["id"]): h for h in store.get_table("honors", required=False) if isinstance(h, dict) and h.get("id") is not None}
+    groups_map = {int(g["id"]): g for g in store.get_table("honorGroups", required=False) if isinstance(g, dict) and g.get("id") is not None}
+    mission_index = _get_honor_mission_index(store)
+
+    has_bonds = any(str(r.get("profileHonorType") or "").lower() == "bonds" for r in raw_slots)
+    bonds_map: dict[int, dict[str, Any]] = {}
+    words_map: dict[int, tuple[str, str]] = {}
+    cu_info: dict[int, tuple[int, str]] = {}
+    if has_bonds:
+        for bh in store.get_table("bondsHonors", required=False) or ():
+            if isinstance(bh, dict) and bh.get("id") is not None:
+                bonds_map[int(bh["id"])] = bh
+        for bw in store.get_table("bondsHonorWords", required=False) or ():
+            if isinstance(bw, dict) and bw.get("id") is not None:
+                words_map[int(bw["id"])] = (str(bw.get("name") or ""), str(bw.get("assetbundleName") or ""))
+        for cu in store.get_table("gameCharacterUnits", required=False) or ():
+            if isinstance(cu, dict) and cu.get("id") is not None and cu.get("gameCharacterId") is not None:
+                cu_info[int(cu["id"])] = (int(cu["gameCharacterId"]), str(cu.get("unit") or "").strip().lower())
+
+    def _resolve_unit_vs(cand_uid: int, pair_uid: int) -> int:
+        c_info = cu_info.get(cand_uid)
+        p_info = cu_info.get(pair_uid)
+        if not c_info or not p_info or c_info[0] < 21 or not p_info[1] or p_info[1] == "piapro":
+            return cand_uid
+        for uid, (gcid, u_name) in cu_info.items():
+            if 27 <= uid <= 56 and gcid == c_info[0] and u_name == p_info[1]:
+                return uid
+        return cand_uid
+
+    out: list[dict[str, Any]] = []
+    for idx, row in enumerate(raw_slots):
+        is_sub = idx > 0
+        hid = int(row["honorId"])
+        lv = max(1, int(row.get("honorLevel") or row.get("level") or 1))
+        ptype = str(row.get("profileHonorType") or "normal").lower()
+        if ptype == "bonds":
+            bh = bonds_map.get(hid) or {}
+            r_raw = str(bh.get("honorRarity") or "low").lower()
+            cu1 = int(bh.get("gameCharacterUnitId1") or 0)
+            cu2 = int(bh.get("gameCharacterUnitId2") or 0)
+            view_type = str(row.get("bondsHonorViewType") or "").strip().lower()
+            if bh.get("configurableUnitVirtualSinger") and "unit_virtual_singer" in view_type:
+                cu1, cu2 = _resolve_unit_vs(cu1, cu2), _resolve_unit_vs(cu2, cu1)
+            if view_type.startswith("reverse"):
+                cu1, cu2 = cu2, cu1
+            cid1 = cu_info[cu1][0] if cu1 in cu_info else (cu1 if 1 <= cu1 <= 26 else 0)
+            cid2 = cu_info[cu2][0] if cu2 in cu_info else (cu2 if 1 <= cu2 <= 26 else 0)
+            wid = int(row.get("bondsHonorWordId") or 0)
+            w_pair = words_map.get(wid) or ("", "")
+            b_name = w_pair[0] or str(bh.get("name") or f"羁绊称号 #{hid}")
+            w_ab = w_pair[1]
+            lv_rows = [lr for lr in (bh.get("levels") or ()) if isinstance(lr, dict)]
+            lv_desc = ""
+            for lr in lv_rows:
+                if int(lr.get("level") or 0) == lv:
+                    lv_desc = _clean_desc(lr.get("description"))
+                    break
+            out.append({
+                "id": hid,
+                "name": b_name,
+                "level": lv,
+                "max_level": len(lv_rows) or lv,
+                "rarity": r_raw,
+                "rarity_label": HONOR_RARITY_CN.get(r_raw, "铜"),
+                "type": "bonds",
+                "type_label": "羁绊",
+                "description": lv_desc or _clean_desc(bh.get("description")),
+                "is_bonds": True,
+                "is_sub": is_sub,
+                "cid1": cid1 or None,
+                "cid2": cid2 or None,
+                "chara1_urls": sq.bonds_chara_urls(cu1) if (allow_remote and cu1 > 0 and hasattr(sq, "bonds_chara_urls")) else (),
+                "chara2_urls": sq.bonds_chara_urls(cu2) if (allow_remote and cu2 > 0 and hasattr(sq, "bonds_chara_urls")) else (),
+                "word_urls": sq.bonds_word_urls(w_ab, hid) if (allow_remote and not is_sub and w_ab and hasattr(sq, "bonds_word_urls")) else (),
+                "bg_urls": (),
+                "rank_urls": (),
+                "fc_ap_count": None,
+                "fc_ap_tag": "",
+            })
+        else:
+            out.append(resolve_honor_display(
+                hid, lv, honors_map, groups_map, mission_index, sq,
+                allow_remote=allow_remote, sub=is_sub, best_music_status=best_music_status,
+            ))
+    return out
 
 
 def _extract_user_honors(suite: dict[str, Any]) -> list[tuple[int, int]]:
@@ -208,40 +493,30 @@ def handle_honors(arg: str, store, conf: dict[str, Any], av_dir, at_dir, sq) -> 
 
     honors_map = {int(h["id"]): h for h in store.get_table("honors", required=False) if isinstance(h, dict) and h.get("id") is not None}
     groups_map = {int(g["id"]): g for g in store.get_table("honorGroups", required=False) if isinstance(g, dict) and g.get("id") is not None}
+    mission_index = _get_honor_mission_index(store)
+    allow_remote = bool(conf.get("query_remote_assets", False))
+    try:
+        best_music = sq._build_best_music_status(suite)
+    except Exception:
+        best_music = None
 
     rarity_counts = {"彩": 0, "金": 0, "银": 0, "铜": 0}
     type_counts: dict[str, int] = {}
     kw = arg.strip().lower()
     rows = []
     for hid, lv in owned:
-        h = honors_map.get(hid) or {}
-        g = groups_map.get(int(h.get("groupId") or 0)) or {}
-        r_raw = str(h.get("honorRarity") or "low").lower()
-        r_lbl = HONOR_RARITY_CN.get(r_raw, "铜")
-        t_raw = str(g.get("honorType") or "achievement").lower()
-        t_lbl = HONOR_TYPE_CN.get(t_raw, "其他")
+        item = resolve_honor_display(
+            hid, lv, honors_map, groups_map, mission_index, sq,
+            allow_remote=allow_remote, sub=False, best_music_status=best_music,
+        )
+        r_lbl = item["rarity_label"]
+        t_lbl = item["type_label"]
         rarity_counts[r_lbl] = rarity_counts.get(r_lbl, 0) + 1
         type_counts[t_lbl] = type_counts.get(t_lbl, 0) + 1
 
-        h_name = str(h.get("name") or f"称号 #{hid}")
-        desc = ""
-        for lv_row in h.get("levels") or ():
-            if isinstance(lv_row, dict) and int(lv_row.get("level") or 0) == lv:
-                desc = str(lv_row.get("description") or "")
-                break
-        if not desc and h.get("levels"):
-            desc = str(h["levels"][-1].get("description") or "")
-        if kw and kw not in h_name.lower() and kw not in desc.lower() and kw not in t_lbl and kw not in r_lbl:
+        if kw and kw not in item["name"].lower() and kw not in item["description"].lower() and kw not in t_lbl and kw not in r_lbl:
             continue
-        rows.append({
-            "id": hid,
-            "name": h_name,
-            "rarity": r_raw,
-            "rarity_label": r_lbl,
-            "type_label": t_lbl,
-            "level": lv,
-            "description": desc,
-        })
+        rows.append(item)
 
     rows.sort(key=lambda x: (-_HONOR_RARITY_ORDER.get(x["rarity"], 0), -x["level"], -x["id"]))
     payload = {
@@ -253,8 +528,9 @@ def handle_honors(arg: str, store, conf: dict[str, Any], av_dir, at_dir, sq) -> 
         "type_counts": type_counts,
         "items": rows[:16],
         "sync_time": sync_time,
+        "thumb_cache_dir": sq._thumb_cache_dir(conf),
     }
-    img = _QR2.render_honors_card(payload, avatar_dir=av_dir, attr_dir=at_dir)
+    img = _QR2.render_honors_card(payload, avatar_dir=av_dir, attr_dir=at_dir, allow_remote=allow_remote)
     return {"image_bytes": img, "image_name": "honors.png",
             "text": f"{name} 共持有 {len(owned)} 枚称号"}
 
@@ -748,6 +1024,8 @@ def handle_music_rewards(store, conf: dict[str, Any], av_dir, at_dir, sq) -> dic
         "difficulties": difficulties_out,
         "sync_time": sync_time,
     }
+    if conf.get("reward_icon_dir"):
+        payload["reward_icon_dir"] = conf["reward_icon_dir"]
     img = _QR2.render_music_rewards_card(payload, avatar_dir=av_dir, attr_dir=at_dir)
     return {
         "image_bytes": img,

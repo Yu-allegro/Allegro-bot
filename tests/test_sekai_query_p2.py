@@ -82,10 +82,13 @@ class AllegroQueryP2Tests(unittest.TestCase):
             r"(?!192\.0\.2\.)(?!198\.51\.100\.)(?!203\.0\.113\.)"
             r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b"
         )
-        for p in list((ROOT / "src").glob("*.py")) + list((ROOT / "example_config").glob("*.json")):
-            txt = p.read_text(encoding="utf-8")
+        forbidden = ("fffzkai", "ayaya")
+        for p in list((ROOT / "src").glob("*.py")) + list((ROOT / "example_config").glob("*.json")) + [ROOT / "README.md"]:
+            txt = p.read_text(encoding="utf-8").lower()
             self.assertIsNone(ip_re.search(txt), f"{p.name} leaked routable IPv4")
             self.assertNotIn("/opt/", txt, f"{p.name} leaked /opt/ server path")
+            for bad in forbidden:
+                self.assertNotIn(bad.lower(), txt, f"{p.name} leaked {bad}")
 
     def test_all_phase2_commands_and_qq_delivery(self):
         bc = SQ.CnBorderClient(
@@ -164,6 +167,76 @@ class AllegroQueryP2Tests(unittest.TestCase):
             right_px = im.getpixel((175, 230))
             self.assertGreater(left_px[0], left_px[2] + 50)
             self.assertGreater(right_px[2], right_px[0] + 50)
+
+    def test_cn_honor_wording_recovery_and_profile_badges(self):
+        honors = [
+            {"id": 3009, "groupId": 10, "name": "演出专家 初级", "honorMissionType": "easy_full_combo", "levels": [
+                {"level": 1, "description": "在5首歌曲的EASY难度中达成FULL COMBO。", "honorRarity": "low"},
+                {"level": 2, "description": "在5首歌曲的EASY难度中达成FULL COMBO。", "honorRarity": "low"},
+                {"level": 3, "description": "在5首歌曲的EASY难度中达成FULL COMBO。", "honorRarity": "high"},
+            ]},
+            {"id": 111, "groupId": 10, "name": "另一种歌声", "honorRarity": "middle", "levels": [
+                {"level": 1, "description": "解锁10种Another Vocal ver.歌曲。"},
+                {"level": 2, "description": "解锁10种Another Vocal ver.歌曲。"},
+            ]},
+        ]
+        groups = [{"id": 10, "honorType": "achievement", "name": "成就"}]
+        hms = [
+            {"id": 1, "seq": 1, "honorMissionType": "easy_full_combo", "requirement": 5, "sentence": "在5首歌曲的EASY难度中达成FULL COMBO。", "rewards": []},
+            {"id": 2, "seq": 2, "honorMissionType": "easy_full_combo", "requirement": 10, "sentence": "在10首歌曲的EASY难度中达成FULL COMBO。", "rewards": []},
+            {"id": 3, "seq": 3, "honorMissionType": "easy_full_combo", "requirement": 20, "sentence": "在20首歌曲的EASY难度中达成FULL COMBO。", "rewards": []},
+            {"id": 10, "seq": 1, "honorMissionType": "collect_another_vocal", "requirement": 10, "sentence": "解锁10首歌曲的Another Vocal ver.。", "rewards": [{"resourceBoxId": 5001}]},
+            {"id": 11, "seq": 2, "honorMissionType": "collect_another_vocal", "requirement": 25, "sentence": "解锁25首歌曲的Another Vocal ver.。", "rewards": [{"resourceBoxId": 5002}]},
+        ]
+        compact_rb = {
+            "__ENUM__": {"resourceBoxPurpose": ["mission_reward"], "resourceType": ["honor"]},
+            "resourceBoxId": [5001, 5002], "resourceId": [111, 111],
+            "resourceBoxPurpose": [0, 0], "resourceLevel": [1, 2], "resourceType": [0, 0],
+        }
+        (self.master_dir / "honors.json").write_text(json.dumps(honors, ensure_ascii=False), encoding="utf-8")
+        (self.master_dir / "honorGroups.json").write_text(json.dumps(groups, ensure_ascii=False), encoding="utf-8")
+        (self.master_dir / "honorMissions.json").write_text(json.dumps(hms, ensure_ascii=False), encoding="utf-8")
+        (self.master_dir / "compactResourceBoxDetails.json").write_text(json.dumps(compact_rb, ensure_ascii=False), encoding="utf-8")
+
+        m_idx = SQ2._get_honor_mission_index(self.store)
+        h_map = {h["id"]: h for h in honors}
+        g_map = {g["id"]: g for g in groups}
+        d1 = SQ2.resolve_honor_display(3009, 3, h_map, g_map, m_idx, SQ)
+        self.assertEqual(d1["description"], "在20首歌曲的EASY难度中达成FULL COMBO。")
+        self.assertEqual(d1["rarity_label"], "金")
+        d2 = SQ2.resolve_honor_display(111, 2, h_map, g_map, m_idx, SQ)
+        self.assertEqual(d2["description"], "解锁25首歌曲的Another Vocal ver.。")
+
+        s_prof = _sample_suite()
+        s_prof["userHonors"] = [[3009, 3, 1700000000000], [111, 2, 1700000000000]]
+        s_prof["userProfileHonors"] = [
+            {"seq": 1, "profileHonorType": "normal", "honorId": 3009, "honorLevel": 3},
+            {"seq": 2, "profileHonorType": "normal", "honorId": 111, "honorLevel": 2},
+        ]
+        p = self.root / "suite_prof.json"
+        p.write_text(json.dumps(s_prof, ensure_ascii=False), encoding="utf-8")
+        res_h = SQ.handle_command("称号", dict(self.conf, query_suite_path=str(p)), store=self.store)
+        self.assertTrue(res_h["image_bytes"].startswith(b"\x89PNG"))
+        res_p = SQ.handle_command("个人信息", dict(self.conf, query_suite_path=str(p)), store=self.store)
+        self.assertTrue(res_p["image_bytes"].startswith(b"\x89PNG"))
+
+    def test_bonds_asset_urls_and_deck_card_thumbnails(self):
+        self.assertEqual(
+            SQ.bonds_chara_urls(21)[0],
+            "https://storage.exmeaning.com/sekai-cn-assets/bonds_honor/character/chr_sd_21_01/chr_sd_21_01.webp",
+        )
+        self.assertEqual(
+            SQ.bonds_word_urls("honorname_2126_03", 1212602)[0],
+            "https://storage.exmeaning.com/sekai-cn-assets/bonds_honor/word/honorname_2126_03_02/honorname_2126_03_02.webp",
+        )
+        cards = [{"id": 101, "characterId": 26, "prefix": "测试卡", "cardRarityType": "rarity_4", "attr": "cool", "assetbundleName": "res026_no001"}]
+        (self.master_dir / "cards.json").write_text(json.dumps(cards, ensure_ascii=False), encoding="utf-8")
+        s_deck = _sample_suite()
+        s_deck["userDecks"] = [{"deckId": 1, "member1": 101}]
+        s_deck["userCards"] = [{"cardId": 101, "level": 60, "masterRank": 2, "specialTrainingStatus": "done", "defaultImage": "special_training"}]
+        payload = SQ._build_profile_payload(s_deck, "2026-12-23 16:00:00", self.store, "profile", conf={"query_remote_assets": True})
+        self.assertTrue(payload["deck"][0]["trained"])
+        self.assertIn("after_training.webp", payload["deck"][0]["thumb_urls"][0])
 
 
 if __name__ == "__main__":

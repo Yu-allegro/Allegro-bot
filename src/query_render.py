@@ -83,6 +83,327 @@ _THUMB_CACHE = _CR._RenderCache(256, 16)
 _THREAD_LOCAL = threading.local()
 _RE_SAFE_NAME = re.compile(r"[^a-zA-Z0-9_.-]")
 
+_HONOR_FRAME_STYLE: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]] = {
+    # (border_rgb, tint_top_rgb, tint_bot_rgb)
+    "low": ((184, 128, 92), (250, 240, 232), (238, 220, 206)),
+    "middle": ((134, 152, 174), (242, 246, 252), (222, 230, 242)),
+    "high": ((226, 168, 38), (255, 248, 224), (246, 228, 174)),
+    "highest": ((186, 86, 224), (250, 238, 255), (228, 240, 255)),
+}
+
+CHARACTER_COLORS: dict[int, tuple[int, int, int]] = {
+    1: (51, 170, 238),
+    2: (255, 221, 68),
+    3: (238, 102, 102),
+    4: (187, 221, 34),
+    5: (255, 204, 170),
+    6: (153, 204, 255),
+    7: (255, 170, 204),
+    8: (153, 238, 221),
+    9: (255, 102, 153),
+    10: (0, 187, 221),
+    11: (255, 119, 34),
+    12: (0, 119, 221),
+    13: (255, 187, 0),
+    14: (255, 102, 187),
+    15: (51, 221, 153),
+    16: (187, 136, 238),
+    17: (187, 102, 136),
+    18: (136, 136, 204),
+    19: (204, 170, 136),
+    20: (221, 170, 204),
+    21: (51, 204, 187),
+    22: (255, 204, 17),
+    23: (255, 238, 17),
+    24: (255, 187, 204),
+    25: (221, 68, 68),
+    26: (51, 102, 204),
+}
+
+_NO_STAR_HONOR_TYPES = frozenset({"event", "limitevent", "limitevent_v2", "rank_match"})
+
+
+def _pill_mask(size: tuple[int, int], box: tuple[int, int, int, int], radius: int = 38) -> Image.Image:
+    w, h = size
+    ss = 2
+    m = Image.new("L", (w * ss, h * ss), 0)
+    d = ImageDraw.Draw(m)
+    d.rounded_rectangle((box[0] * ss, box[1] * ss, box[2] * ss, box[3] * ss), radius=radius * ss, fill=255)
+    return m.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def _pill_border_image(
+    size: tuple[int, int],
+    box: tuple[int, int, int, int],
+    radius: int,
+    width: int,
+    rarity: str,
+    solid_col: tuple[int, int, int],
+) -> Image.Image:
+    w, h = size
+    ss = 2
+    outer = Image.new("L", (w * ss, h * ss), 0)
+    ImageDraw.Draw(outer).rounded_rectangle(
+        (box[0] * ss, box[1] * ss, box[2] * ss, box[3] * ss), radius=radius * ss, fill=255,
+    )
+    inner = Image.new("L", (w * ss, h * ss), 0)
+    ImageDraw.Draw(inner).rounded_rectangle(
+        ((box[0] + width) * ss, (box[1] + width) * ss, (box[2] - width) * ss, (box[3] - width) * ss),
+        radius=max(4, (radius - width) * ss), fill=255,
+    )
+    outer_r = outer.resize((w, h), Image.Resampling.LANCZOS)
+    inner_r = inner.resize((w, h), Image.Resampling.LANCZOS)
+    ring_alpha = Image.new("L", (w, h), 0)
+    o_px, i_px, r_px = outer_r.load(), inner_r.load(), ring_alpha.load()
+    for y in range(h):
+        for x in range(w):
+            v = o_px[x, y] - i_px[x, y]
+            if v > 0:
+                r_px[x, y] = v
+
+    if rarity == "highest":
+        grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        stops = ((246, 102, 168), (248, 184, 68), (98, 212, 146), (78, 176, 242), (178, 102, 242))
+        gd = ImageDraw.Draw(grad)
+        segs = len(stops) - 1
+        for x in range(w):
+            pos = (x / max(1, w - 1)) * segs
+            i = min(segs - 1, int(pos))
+            c = _CR._mix_color(stops[i], stops[i + 1], pos - i)
+            gd.line((x, 0, x, h), fill=(*c, 255))
+        grad.putalpha(ring_alpha)
+        return grad
+
+    # Metallic top-to-bottom subtle sheen for copper / silver / gold
+    c_hi = _CR._mix_color(solid_col, (255, 255, 255), 0.36)
+    c_lo = _CR._darken_color(solid_col, 0.78)
+    fill_img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    fd = ImageDraw.Draw(fill_img)
+    for y in range(h):
+        c = _CR._mix_color(c_hi, c_lo, y / max(1, h - 1))
+        fd.line((0, y, w, y), fill=(*c, 255))
+    fill_img.putalpha(ring_alpha)
+    return fill_img
+
+
+def _draw_star(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    r_out: float,
+    r_in: float,
+    fill: tuple[int, int, int],
+    outline: tuple[int, int, int],
+) -> None:
+    pts: list[tuple[float, float]] = []
+    for k in range(10):
+        ang = -math.pi / 2.0 + k * (math.pi / 5.0)
+        r = r_out if k % 2 == 0 else r_in
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    draw.polygon(pts, fill=(*fill, 255), outline=(*outline, 255))
+
+
+def _draw_honor_stars(
+    draw: ImageDraw.ImageDraw,
+    level: int,
+    max_level: int,
+    honor_type: str,
+    is_sub: bool,
+) -> None:
+    if honor_type in _NO_STAR_HONOR_TYPES:
+        return
+    if level <= 1 and max_level <= 1:
+        return
+    if level > 10:
+        sx0 = 42 if is_sub else 46
+        draw.rounded_rectangle((sx0, 56, sx0 + 50, 74), radius=7, fill=(24, 30, 44, 198))
+        _CR._draw_text_aligned(draw, sx0 + 25, 65, f"Lv.{level}", _CR._find_font(12, bold=True),
+                               (255, 255, 255), h_align="center")
+        return
+    n_stars = min(level, 5)
+    n_rainbow = max(0, level - 5)
+    start_x = 42 if is_sub else 50
+    for i in range(n_stars):
+        cx = start_x + 16 * i
+        if i < n_rainbow:
+            _draw_star(draw, cx, 65, 7.6, 3.4, (248, 102, 210), (120, 28, 108))
+        else:
+            _draw_star(draw, cx, 65, 7.6, 3.4, (255, 214, 58), (146, 92, 12))
+
+
+def _paste_resized_clipped(
+    dst: Image.Image,
+    src: Image.Image,
+    size: tuple[int, int],
+    offset: tuple[int, int],
+    clip: tuple[int, int, int, int],
+) -> None:
+    resized = src if src.size == size else src.resize(size, Image.Resampling.LANCZOS)
+    ox, oy = offset
+    vx0 = max(clip[0], ox)
+    vy0 = max(clip[1], oy)
+    vx1 = min(clip[2], ox + size[0])
+    vy1 = min(clip[3], oy + size[1])
+    if vx0 >= vx1 or vy0 >= vy1:
+        return
+    crop = resized.crop((vx0 - ox, vy0 - oy, vx1 - ox, vy1 - oy))
+    dst.alpha_composite(crop, (vx0, vy0))
+
+
+def _draw_outlined_text_center(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    text: str,
+    font,
+    fill: tuple[int, int, int],
+    outline: tuple[int, int, int] = (28, 34, 48),
+) -> None:
+    for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (0, 2)):
+        _CR._draw_text_aligned(draw, cx + dx, cy + dy, text, font, outline, h_align="center")
+    _CR._draw_text_aligned(draw, cx, cy, text, font, fill, h_align="center")
+
+
+def render_honor_badge(
+    item: dict[str, Any],
+    target_size: tuple[int, int],
+    *,
+    allow_remote: bool = False,
+    cache_dir: str | Path | None = None,
+    avatar_dir: Path | None = None,
+) -> Image.Image:
+    """Compose a game-authentic PJSK honor pill (main 380:80 or sub 180:80) resized to target_size."""
+    is_sub = bool(item.get("is_sub"))
+    bw, bh = (180, 80) if is_sub else (380, 80)
+    pill_box = (11, 2, bw - 11, bh - 2)
+    pill_radius = 38
+    rarity = str(item.get("rarity") or "low").lower()
+    honor_type = str(item.get("type") or "").lower()
+    border_col, tint_top, tint_bot = _HONOR_FRAME_STYLE.get(rarity, _HONOR_FRAME_STYLE["low"])
+    level = max(1, int(item.get("level") or 1))
+    max_level = max(level, int(item.get("max_level") or level))
+    name = str(item.get("name") or "未命名称号").strip()
+
+    if item.get("is_bonds"):
+        cid1 = item.get("cid1")
+        cid2 = item.get("cid2")
+        c1 = CHARACTER_COLORS.get(int(cid1), _unit_info(None, cid1)[1]) if cid1 else (120, 190, 200)
+        c2 = CHARACTER_COLORS.get(int(cid2), _unit_info(None, cid2)[1]) if cid2 else (100, 140, 220)
+        mid_x = bw // 2
+        base = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(base)
+        bd.rectangle((0, 0, mid_x, bh), fill=(*c1, 255))
+        bd.rectangle((mid_x, 0, bw, bh), fill=(*c2, 255))
+        # Subtle glossy band across top third + soft bottom depth
+        gloss = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(gloss)
+        gd.rectangle((0, 0, bw, bh // 2), fill=(255, 255, 255, 42))
+        gd.rectangle((mid_x - 1, 0, mid_x + 1, bh), fill=(255, 255, 255, 110))
+        base.alpha_composite(gloss, (0, 0))
+
+        ch1_img = _fetch_remote_image(item.get("chara1_urls") or (), cache_dir=cache_dir) if allow_remote else None
+        ch2_img = _fetch_remote_image(item.get("chara2_urls") or (), cache_dir=cache_dir) if allow_remote else None
+        if ch1_img is not None or ch2_img is not None:
+            if not is_sub:
+                # Native 160x136 SD sprites flush left/right with 13px bottom overhang (matches CN client)
+                if ch1_img is not None:
+                    sw, sh = ch1_img.size
+                    _paste_resized_clipped(base, ch1_img, (sw, sh), (0, bh + 13 - sh), (0, 0, mid_x, bh))
+                if ch2_img is not None:
+                    sw, sh = ch2_img.size
+                    _paste_resized_clipped(base, ch2_img, (sw, sh), (bw - sw, bh + 13 - sh), (mid_x, 0, bw, bh))
+            else:
+                if ch1_img is not None:
+                    sw = max(1, int(round(ch1_img.size[0] * 0.8)))
+                    sh = max(1, int(round(ch1_img.size[1] * 0.8)))
+                    _paste_resized_clipped(base, ch1_img, (sw, sh), (mid_x - 30 - sw // 2, bh + 8 - sh), (0, 0, mid_x, bh))
+                if ch2_img is not None:
+                    sw = max(1, int(round(ch2_img.size[0] * 0.8)))
+                    sh = max(1, int(round(ch2_img.size[1] * 0.8)))
+                    _paste_resized_clipped(base, ch2_img, (sw, sh), (mid_x + 30 - sw // 2, bh + 8 - sh), (mid_x, 0, bw, bh))
+        else:
+            if not is_sub:
+                if cid1:
+                    _draw_avatar_circle(base, cid1, 20, 14, 52, avatar_dir, fallback_label="", accent=c1)
+                if cid2:
+                    _draw_avatar_circle(base, cid2, bw - 72, 14, 52, avatar_dir, fallback_label="", accent=c2)
+            else:
+                if cid1:
+                    _draw_avatar_circle(base, cid1, 24, 14, 52, avatar_dir, fallback_label="", accent=c1)
+                if cid2:
+                    _draw_avatar_circle(base, cid2, bw - 76, 14, 52, avatar_dir, fallback_label="", accent=c2)
+
+        out = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+        out.paste(base, (0, 0), _pill_mask((bw, bh), pill_box, pill_radius))
+        if not is_sub:
+            word_img = _fetch_remote_image(item.get("word_urls") or (), cache_dir=cache_dir) if allow_remote else None
+            if word_img is not None:
+                if word_img.size != (bw, bh):
+                    word_img = word_img.resize((bw, bh), Image.Resampling.LANCZOS)
+                out.alpha_composite(word_img, (0, 0))
+            else:
+                bd_t = ImageDraw.Draw(out)
+                f_nm, fit_nm = _CR._fit_font(bd_t, name, bw - 148, start_size=22, min_size=14, bold=True)
+                _draw_outlined_text_center(bd_t, bw / 2.0, bh / 2.0 - 4, fit_nm, f_nm, (255, 255, 255))
+        out.alpha_composite(_pill_border_image((bw, bh), pill_box, pill_radius, 5, rarity, border_col), (0, 0))
+        _draw_honor_stars(ImageDraw.Draw(out), level, max_level, "bonds", is_sub)
+    else:
+        bg_urls = item.get("bg_urls") or ()
+        bg_img = _fetch_remote_image(bg_urls, cache_dir=cache_dir) if (allow_remote and bg_urls) else None
+        if bg_img is not None:
+            # Official degree_main / degree_sub carry the exact pill art; overlay the rarity rim before rank/stars
+            out = bg_img.copy() if bg_img.size == (bw, bh) else bg_img.resize((bw, bh), Image.Resampling.LANCZOS)
+            out.alpha_composite(_pill_border_image((bw, bh), pill_box, pill_radius, 5, rarity, border_col), (0, 0))
+            rank_urls = item.get("rank_urls") or ()
+            rank_img = _fetch_remote_image(rank_urls, cache_dir=cache_dir) if rank_urls else None
+            if rank_img is not None:
+                rw, rh = rank_img.size
+                if rw >= bw - 8 and rh >= bh - 8:
+                    out.alpha_composite(rank_img.resize((bw, bh), Image.Resampling.LANCZOS), (0, 0))
+                else:
+                    pos = (34, 42) if is_sub else (190, 0)
+                    _paste_resized_clipped(out, rank_img, (rw, rh), pos, (0, 0, bw, bh))
+            bd = ImageDraw.Draw(out)
+            fc_ap_cnt = item.get("fc_ap_count")
+            fc_ap_tag = str(item.get("fc_ap_tag") or "")
+            if fc_ap_cnt is not None and fc_ap_tag and not is_sub:
+                bd.rounded_rectangle((bw - 106, 22, bw - 22, 50), radius=8, fill=(24, 30, 44, 198))
+                _CR._draw_text_aligned(bd, bw - 64, 36, f"{fc_ap_tag} {int(fc_ap_cnt)}",
+                                       _CR._find_font(15, bold=True), (255, 255, 255), h_align="center")
+            # Avoid overlapping official rank/scroll art with drawn stars unless character/achievement
+            if honor_type in ("character", "achievement", ""):
+                _draw_honor_stars(bd, level, max_level, honor_type, is_sub)
+        else:
+            base = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+            bd = ImageDraw.Draw(base)
+            for i in range(16):
+                c = _CR._mix_color(tint_top, tint_bot, i / 15.0)
+                bd.rectangle((0, int(round(i * bh / 16)), bw, int(round((i + 1) * bh / 16))), fill=(*c, 255))
+            txt_col = _CR._darken_color(border_col, 0.56)
+            if not is_sub:
+                max_tw = bw - (128 if item.get("fc_ap_count") is not None else 76)
+                f_nm, fit_nm = _CR._fit_font(bd, name, max_tw, start_size=23, min_size=15, bold=True)
+                has_st = (max_level > 1 or level > 1) and honor_type not in _NO_STAR_HONOR_TYPES
+                ty = bh / 2.0 - (6 if has_st else 0)
+                _CR._draw_text_aligned(bd, 46, ty, fit_nm, f_nm, txt_col, h_align="left")
+                fc_ap_cnt = item.get("fc_ap_count")
+                fc_ap_tag = str(item.get("fc_ap_tag") or "")
+                if fc_ap_cnt is not None and fc_ap_tag:
+                    bd.rounded_rectangle((bw - 108, 18, bw - 26, 46), radius=8, fill=(*border_col, 235))
+                    _CR._draw_text_aligned(bd, bw - 67, 32, f"{fc_ap_tag} {int(fc_ap_cnt)}",
+                                           _CR._find_font(15, bold=True), (255, 255, 255), h_align="center")
+            else:
+                f_nm, fit_nm = _CR._fit_font(bd, name, bw - 48, start_size=19, min_size=13, bold=True)
+                _CR._draw_text_aligned(bd, bw / 2.0, bh / 2.0 - 4, fit_nm, f_nm, txt_col, h_align="center")
+            out = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+            out.paste(base, (0, 0), _pill_mask((bw, bh), pill_box, pill_radius))
+            out.alpha_composite(_pill_border_image((bw, bh), pill_box, pill_radius, 5, rarity, border_col), (0, 0))
+            _draw_honor_stars(ImageDraw.Draw(out), level, max_level, honor_type, is_sub)
+
+    if (bw, bh) != target_size:
+        out = out.resize(target_size, Image.Resampling.LANCZOS)
+    return out
+
 
 def _save_or_bytes(canvas: Image.Image, out_path: str | Path | None) -> bytes | Path:
     rgb = canvas.convert("RGB")
@@ -721,7 +1042,7 @@ def render_event_detail(
             bc_name = str(bc.get("short") or bc.get("name") or "")
             _, ucol = _unit_info(None, bc_id)
             _draw_avatar_circle(canvas, bc_id, bx, y_bonus + 54, 54, av_dir, fallback_label=bc_name, accent=ucol)
-            _CR._draw_text_aligned(ImageDraw.Draw(canvas), bx + 27, y_bonus + 119, bc_name[:4],
+            _CR._draw_text_aligned(ImageDraw.Draw(canvas), bx + 27, y_bonus + 119, bc_name[:5],
                                    _CR._find_font(15, bold=False), TEXT_BODY, h_align="center")
             bx += 92
 
@@ -777,14 +1098,29 @@ def render_profile_card(
     allow_remote: bool = False,
 ) -> bytes | Path:
     """Render personal CN profile or arrest card."""
-    del allow_remote, attr_dir
+    del attr_dir
     av_dir = Path(avatar_dir) if avatar_dir is not None else None
     mode = str(data.get("mode") or "profile")
     accent = (224, 92, 128) if mode == "arrest" else (72, 132, 228)
+    cache_dir = data.get("thumb_cache_dir") or None
+
+    profile_honors = list(data.get("profile_honors") or [])[:3] if mode == "profile" else []
+    deck = list(data.get("deck") or [])[:5]
+    if allow_remote and mode == "profile":
+        urls_to_fetch: list[Any] = []
+        for h in profile_honors:
+            for k in ("bg_urls", "rank_urls", "chara1_urls", "chara2_urls", "word_urls"):
+                if h.get(k):
+                    urls_to_fetch.append(h[k])
+        for c in deck:
+            if c.get("thumb_urls"):
+                urls_to_fetch.append(c["thumb_urls"])
+        if urls_to_fetch:
+            _prefetch_remote_images(urls_to_fetch, cache_dir=cache_dir)
 
     header_h = 132
-    deck = list(data.get("deck") or [])[:5]
-    deck_h = 152 if (mode == "profile" and deck) else 0
+    honors_h = 132 if profile_honors else 0
+    deck_h = 204 if (mode == "profile" and deck) else 0
     stats_rows = list(data.get("difficulty_stats") or [])
     stats_h = 66 + max(1, len(stats_rows)) * 48
     ch_rows = list(data.get("challenge_top") or [])[:5]
@@ -792,8 +1128,9 @@ def render_profile_card(
     footer_h = 46
 
     y_hdr = M
-    y_deck = y_hdr + header_h + (16 if deck_h else 0)
-    y_stats = (y_deck + deck_h + 16) if deck_h else (y_hdr + header_h + 16)
+    y_hon = y_hdr + header_h + (16 if honors_h else 0)
+    y_deck = (y_hon + honors_h + 16) if honors_h else (y_hdr + header_h + 16)
+    y_stats = (y_deck + deck_h + 16) if deck_h else (y_hon + honors_h + 16 if honors_h else y_hdr + header_h + 16)
     y_ch = y_stats + stats_h + (16 if ch_h else 0)
     total_h = (y_ch + ch_h if ch_h else y_stats + stats_h) + footer_h
     canvas = Image.new("RGBA", (W, total_h), BG_COLOR)
@@ -827,27 +1164,69 @@ def render_profile_card(
         f_w, fitted_w = _CR._fit_font(draw, word, W - M - PAD - 170 - tx, start_size=18, min_size=15, bold=False)
         _CR._draw_text_aligned(draw, tx, y_hdr + 108, fitted_w, f_w, TEXT_BODY, h_align="left")
 
-    # Active 5-card deck strip
+    # Equipped profile honors strip
+    if honors_h:
+        _CR._draw_shadow_card(canvas, (M, y_hon, W - M, y_hon + honors_h), radius=18, fill=(255, 255, 255))
+        draw = ImageDraw.Draw(canvas)
+        _CR._draw_text_aligned(draw, M + PAD, y_hon + 26, "佩戴称号", _CR._find_font(20, bold=True), TEXT_DARK, h_align="left")
+        badge_specs = []
+        for idx, h in enumerate(profile_honors):
+            is_sub = bool(h.get("is_sub")) if "is_sub" in h else (idx > 0)
+            badge_specs.append((h, is_sub, 162 if is_sub else 342, 72))
+        b_gap = 18
+        total_bw = sum(sp[2] for sp in badge_specs) + b_gap * max(0, len(badge_specs) - 1)
+        hx = int(round((W - total_bw) / 2.0))
+        for h, is_sub, bw, bh in badge_specs:
+            badge = render_honor_badge(dict(h, is_sub=is_sub), (bw, bh),
+                                       allow_remote=allow_remote, cache_dir=cache_dir, avatar_dir=av_dir)
+            canvas.alpha_composite(badge, (hx, y_hon + 44))
+            hx += bw + b_gap
+
+    # Active 5-card deck strip (real card face thumbnails)
     if deck_h:
         _CR._draw_shadow_card(canvas, (M, y_deck, W - M, y_deck + deck_h), radius=18, fill=(255, 255, 255))
         draw = ImageDraw.Draw(canvas)
         _CR._draw_text_aligned(draw, M + PAD, y_deck + 26, "当前编成", _CR._find_font(20, bold=True), TEXT_DARK, h_align="left")
         gap = 14
         slot_w = (INNER_W - PAD * 2 - gap * 4) / 5.0
+        thumb_sz = 118
         for i, c in enumerate(deck):
             sx0 = round(M + PAD + i * (slot_w + gap))
             sx1 = round(sx0 + slot_w)
             cx = (sx0 + sx1) / 2.0
             r_txt, r_col = _rarity_info(c.get("rarity"))
-            draw.rounded_rectangle((sx0, y_deck + 48, sx1, y_deck + deck_h - 16), radius=12,
-                                   fill=PANEL_TINT, outline=_CR._mix_color(r_col, (255, 255, 255), 0.55), width=2)
-            _draw_avatar_circle(canvas, c.get("character_id"), round(cx - 26), y_deck + 56, 52, av_dir,
-                                fallback_label=str(c.get("character") or ""), accent=r_col)
             draw = ImageDraw.Draw(canvas)
-            c_lbl = f"{r_txt} Lv.{c.get('level', '-')}"
-            if c.get("master_rank"):
+            draw.rounded_rectangle((sx0, y_deck + 48, sx1, y_deck + deck_h - 14), radius=14,
+                                   fill=PANEL_TINT, outline=_CR._mix_color(r_col, (255, 255, 255), 0.55), width=2)
+            tx0 = int(round(cx - thumb_sz / 2.0))
+            ty0 = y_deck + 56
+            t_img = _fetch_remote_image(c.get("thumb_urls") or (), cache_dir=cache_dir) if (allow_remote and c.get("thumb_urls")) else None
+            if t_img is not None:
+                resized_t = t_img.resize((thumb_sz, thumb_sz), Image.Resampling.LANCZOS)
+                rounded_t = Image.new("RGBA", (thumb_sz, thumb_sz), (0, 0, 0, 0))
+                rounded_t.paste(resized_t, (0, 0), _CR._round_mask((thumb_sz, thumb_sz), 14))
+                ImageDraw.Draw(rounded_t).rounded_rectangle(
+                    (1, 1, thumb_sz - 2, thumb_sz - 2), radius=14, outline=(*r_col, 230), width=3,
+                )
+                canvas.alpha_composite(rounded_t, (tx0, ty0))
+                draw = ImageDraw.Draw(canvas)
+                _CR._draw_pill(draw, tx0 + 5, ty0 + 15, r_txt, _CR._find_font(12, bold=True),
+                               r_col, fg=(255, 255, 255), pad_x=6, height=19, radius=6)
+                mr = int(c.get("master_rank") or 0)
+                if mr > 0:
+                    _CR._draw_pill(draw, tx0 + thumb_sz - 43, ty0 + thumb_sz - 14, f"破{mr}",
+                                   _CR._find_font(12, bold=True), (28, 34, 48),
+                                   fg=(255, 255, 255), pad_x=6, height=19, radius=6, min_width=38)
+            else:
+                _draw_avatar_circle(canvas, c.get("character_id"), int(round(cx - 42)), ty0 + 14, 84, av_dir,
+                                    fallback_label=str(c.get("character") or ""), accent=r_col)
+                draw = ImageDraw.Draw(canvas)
+            ch_lbl = str(c.get("character") or "").strip()
+            c_lbl = f"{ch_lbl} · Lv.{c.get('level', '-')}" if ch_lbl else f"{r_txt} Lv.{c.get('level', '-')}"
+            if t_img is None and c.get("master_rank"):
                 c_lbl += f" · 破{c['master_rank']}"
-            _CR._draw_text_aligned(draw, cx, y_deck + 121, c_lbl, _CR._find_font(15, bold=True), TEXT_BODY, h_align="center")
+            f_cl, fit_cl = _CR._fit_font(draw, c_lbl, int(slot_w - 14), start_size=15, min_size=12, bold=True)
+            _CR._draw_text_aligned(draw, cx, ty0 + thumb_sz + 14, fit_cl, f_cl, TEXT_BODY, h_align="center")
 
     # Play summary table by difficulty
     _CR._draw_shadow_card(canvas, (M, y_stats, W - M, y_stats + stats_h), radius=18, fill=(255, 255, 255))
@@ -894,7 +1273,7 @@ def render_profile_card(
             _draw_avatar_circle(canvas, cid, cx0 + 12, y_ch + 60, 46, av_dir,
                                 fallback_label=str(ch.get("name") or ""), accent=ucol)
             draw = ImageDraw.Draw(canvas)
-            _CR._draw_text_aligned(draw, cx0 + 66, y_ch + 71, str(ch.get("name") or "")[:4],
+            _CR._draw_text_aligned(draw, cx0 + 66, y_ch + 71, str(ch.get("name") or "")[:5],
                                    _CR._find_font(16, bold=True), TEXT_DARK, h_align="left")
             _CR._draw_text_aligned(draw, cx0 + 66, y_ch + 96, _fmt_int(ch.get("high_score")),
                                    _CR._find_font(17, bold=True), _CR._darken_color(ucol, 0.78), h_align="left")

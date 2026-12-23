@@ -1,5 +1,14 @@
 # Allegro-bot 交接文档
 
+## 2026-12-23 国服称号文案还原、仿游戏徽章、编成真卡面与奖励图标（已推送 GitHub）
+
+- **变更**：更新 [src/sekai_query.py](src/sekai_query.py)、[src/sekai_query_p2.py](src/sekai_query_p2.py)、[src/query_render.py](src/query_render.py)、[src/query_render_p2.py](src/query_render_p2.py)、[tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py) 及 [README.md](README.md)：
+  1. 修复国服 `honors.json` 逐级文案折叠（`honorMissions` + `compactResourceBoxDetails`），补齐 `limitevent`/`limitevent_v2`/`sekai_echo` 中文分类及逐级稀有度/资源解析、FC/AP 曲数角标。
+  2. 新增游戏原生圆润胶囊称号与羁绊徽章渲染（`render_honor_badge`：官方 26 角色主题色 + `160×136` SD 角色立绘 + `380×80` 官方字牌 + 5 角星等级标志 + 胶囊金属/彩虹边框），升级 `/称号` 列表卡与 `/个人信息`「佩戴称号」栏。
+  3. `/个人信息`「当前编成」接入 `118×118` 真实卡面缩略图（尊重 `defaultImage` 花前/花后，含星级与 `破N` 角标及离线头像兜底），修复 `KAITO`/`MEIKO` 短名截断，同步 `/打歌奖励` 可选本地图标加载（`reward_icon_dir` / `_load_reward_icon`）。
+- **边界与脱敏**：不含私有预测源，已通过零泄漏扫描；称号渲染为纯 Python/Pillow 独立实现，零 AGPL 代码复制。
+- **未验证**：未连接真实 QQ 通道收发图片。
+
 ## 2026-12-23 同步新增 `/打歌奖励` 剩余成就奖励总览卡
 
 - **变更**：同步 [src/sekai_query_p2.py](src/sekai_query_p2.py)（`handle_music_rewards()` 与 CN 6.4.0 `compactUserMusicAchievements` / 旧版 `userMusicAchievements` 双格式支持）、[src/query_render_p2.py](src/query_render_p2.py)（`render_music_rewards_card()` 1080px 4 KPI + 3×2 难度网格图卡）、[src/sekai_query.py](src/sekai_query.py)（路由与帮助文本）及 [README.md](README.md)，并在 [tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py) 补充精确扣减断言。

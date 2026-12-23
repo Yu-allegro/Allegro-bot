@@ -60,6 +60,45 @@ def card_art_urls(assetbundle: str, trained: bool = False) -> tuple[str, ...]:
     return tuple(f"{b}/character/member/{ab}/{fname}.webp" for b in DEFAULT_ASSET_BASES)
 
 
+def honor_bg_urls(assetbundle: str, sub: bool = False) -> tuple[str, ...]:
+    ab = str(assetbundle or "").strip()
+    if not ab:
+        return ()
+    fname = "degree_sub" if sub else "degree_main"
+    return tuple(f"{b}/honor/{ab}/{fname}.webp" for b in DEFAULT_ASSET_BASES)
+
+
+def honor_rank_urls(assetbundle: str, sub: bool = False) -> tuple[str, ...]:
+    ab = str(assetbundle or "").strip()
+    if not ab:
+        return ()
+    fname = "rank_sub" if sub else "rank_main"
+    return tuple(f"{b}/honor/{ab}/{fname}.webp" for b in DEFAULT_ASSET_BASES)
+
+
+def bonds_chara_urls(unit_id: int) -> tuple[str, ...]:
+    uid = int(unit_id or 0)
+    if uid <= 0:
+        return ()
+    stem = f"chr_sd_{uid:02d}_01"
+    return tuple(f"{b}/bonds_honor/character/{stem}/{stem}.webp" for b in DEFAULT_ASSET_BASES)
+
+
+def bonds_word_urls(assetbundle: str, honor_id: int) -> tuple[str, ...]:
+    ab = str(assetbundle or "").strip()
+    if not ab:
+        return ()
+    var = max(1, int(honor_id or 1) % 100)
+    stems = [f"{ab}_{var:02d}"]
+    if var != 1:
+        stems.append(f"{ab}_01")
+    urls: list[str] = []
+    for st in stems:
+        for b in DEFAULT_ASSET_BASES:
+            urls.append(f"{b}/bonds_honor/word/{st}/{st}.webp")
+    return tuple(urls)
+
+
 def _thumb_cache_dir(conf: dict[str, Any]) -> str:
     if not conf.get("query_remote_assets", False):
         return ""
@@ -370,6 +409,34 @@ class CnMasterStore:
         if required:
             raise RuntimeError(f"暂未获取到国服基础数据（{name}），请稍后重试。")
         return []
+
+    def get_json(self, name: str, required: bool = False) -> Any:
+        """Load a master JSON file that may be either a list or a columnar dict."""
+        path = self.master_dir / f"{name}.json"
+        is_stale = (not path.is_file()) or ((time.time() - path.stat().st_mtime) > self.ttl_sec)
+        if is_stale and self.allow_network:
+            for tmpl in self.mirror_urls:
+                url = tmpl.format(table=name)
+                try:
+                    raw = self.http_get(url, 18.0)
+                    parsed = json.loads(raw.decode("utf-8"))
+                    if isinstance(parsed, (list, dict)):
+                        self.master_dir.mkdir(parents=True, exist_ok=True)
+                        tmp = path.with_name(path.name + ".tmp")
+                        tmp.write_bytes(raw)
+                        os.replace(str(tmp), str(path))
+                        st = path.stat()
+                        with self._lock:
+                            self._cache[str(path)] = ((st.st_mtime_ns, st.st_size), parsed)
+                        return parsed
+                except Exception:
+                    continue
+        local = self._read_local(path)
+        if isinstance(local, (list, dict)):
+            return local
+        if required:
+            raise RuntimeError(f"暂未获取到国服基础数据（{name}），请稍后重试。")
+        return None
 
 
 def _parse_aes_key(val: str) -> bytes:
@@ -1287,7 +1354,13 @@ def _handle_event(arg: str, store: CnMasterStore, conf: dict[str, Any], av_dir, 
     return {"text": "\n".join(lines)}
 
 
-def _build_profile_payload(suite: dict[str, Any], sync_time: str, store: CnMasterStore, mode: str) -> dict[str, Any]:
+def _build_profile_payload(
+    suite: dict[str, Any],
+    sync_time: str,
+    store: CnMasterStore,
+    mode: str,
+    conf: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     gd = suite.get("userGamedata") or {}
     prof = suite.get("userProfile") or {}
     if not prof and isinstance(suite.get("user"), dict):
@@ -1298,6 +1371,7 @@ def _build_profile_payload(suite: dict[str, Any], sync_time: str, store: CnMaste
     word = str(prof.get("word") or "")
 
     # Active deck
+    allow_remote = bool((conf or {}).get("query_remote_assets", False))
     deck_cards_out: list[dict[str, Any]] = []
     cards_master = {int(c["id"]): c for c in store.get_table("cards", required=False) if isinstance(c, dict) and c.get("id") is not None}
     user_cards_map = {int(uc["cardId"]): uc for uc in (suite.get("userCards") or ()) if isinstance(uc, dict) and uc.get("cardId") is not None}
@@ -1313,11 +1387,33 @@ def _build_profile_payload(suite: dict[str, Any], sync_time: str, store: CnMaste
             cm = cards_master.get(int(card_id), {})
             uc = user_cards_map.get(int(card_id), {})
             cid = int(cm.get("characterId") or 0)
+            rarity = str(cm.get("cardRarityType") or "rarity_3")
+            def_img = str(uc.get("defaultImage") or "").lower()
+            sp_st = str(uc.get("specialTrainingStatus") or "").lower()
+            can_train = rarity in ("rarity_3", "rarity_4")
+            if def_img == "special_training":
+                is_trained = True
+            elif def_img == "original":
+                is_trained = False
+            else:
+                is_trained = can_train and sp_st == "done"
+            ab = str(cm.get("assetbundleName") or "").strip()
+            if allow_remote and ab:
+                thumb_urls = (
+                    card_thumb_urls(ab, trained=True) + card_thumb_urls(ab, trained=False)
+                    if is_trained
+                    else card_thumb_urls(ab, trained=False)
+                )
+            else:
+                thumb_urls = ()
             deck_cards_out.append({
                 "card_id": int(card_id),
                 "character_id": cid or None,
                 "character": CHARACTER_INFO.get(cid, ("", "", ""))[1],
-                "rarity": cm.get("cardRarityType") or "rarity_3",
+                "rarity": rarity,
+                "attr": str(cm.get("attr") or "").lower(),
+                "trained": is_trained,
+                "thumb_urls": thumb_urls,
                 "level": uc.get("level") or "-",
                 "master_rank": int(uc.get("masterRank") or 0),
             })
@@ -1360,6 +1456,16 @@ def _build_profile_payload(suite: dict[str, Any], sync_time: str, store: CnMaste
         })
     ch_rows.sort(key=lambda x: -x["high_score"])
 
+    profile_honors: list[dict[str, Any]] = []
+    if mode == "profile":
+        try:
+            import sys
+            profile_honors = _get_p2().resolve_profile_honors(
+                suite, store, conf or {}, sys.modules[__name__], best_music_status=best,
+            )
+        except Exception:
+            profile_honors = []
+
     return {
         "mode": mode,
         "name": name,
@@ -1368,6 +1474,8 @@ def _build_profile_payload(suite: dict[str, Any], sync_time: str, store: CnMaste
         "word": word,
         "leader_character_id": deck_cards_out[0]["character_id"] if deck_cards_out else None,
         "deck": deck_cards_out,
+        "profile_honors": profile_honors,
+        "thumb_cache_dir": _thumb_cache_dir(conf or {}),
         "difficulty_stats": diff_stats,
         "challenge_top": ch_rows[:5],
         "sync_time": sync_time,
@@ -1380,8 +1488,13 @@ def _handle_profile(store: CnMasterStore, conf: dict[str, Any], av_dir, at_dir, 
         aes_config_path=conf.get("query_suite_aes_config_path"),
         schema_path=conf.get("query_schema_path"),
     )
-    payload = _build_profile_payload(suite, sync_time, store, mode=mode)
-    img = _QR.render_profile_card(payload, avatar_dir=av_dir, attr_dir=at_dir)
+    payload = _build_profile_payload(suite, sync_time, store, mode=mode, conf=conf)
+    img = _QR.render_profile_card(
+        payload,
+        avatar_dir=av_dir,
+        attr_dir=at_dir,
+        allow_remote=bool(conf.get("query_remote_assets", False)),
+    )
     return {"image_bytes": img, "image_name": f"{mode}.png", "text": f"{payload['name']}（等级 {payload['rank']}）"}
 
 
