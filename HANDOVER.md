@@ -1,5 +1,11 @@
 # Allegro-bot 交接文档
 
+## 2026-12-23 同步修复局部国服快照缺少 `userGamedata` 导致空图
+
+- **变更**：同步 [src/sekai_query.py](src/sekai_query.py) 的 `load_cn_suite()` 完整性校验（缺少或空 `userGamedata` 时直接提示「当前同步到的个人数据不完整」，不再渲染全 `0` 空图）；在 [tests/test_sekai_query.py](tests/test_sekai_query.py) 新增 `test_partial_suite_rejected_cleanly`。
+- **本次实测**：本地全量 `unittest` **27/27 通过**（`3.167s`）。
+- **待跟进（本轮未改）**：CN 6.4.0 紧凑打歌记录字段 `compactUserMusicResults` 尚未适配。
+
 ## 2026-12-23 修复 CI #10 可选依赖导入失败（`msgpack`/`AES`）
 
 - **原因**：`tests/test_sekai_query.py` 在模块顶层无条件导入可选依赖 `msgpack` 与 `cryptography`，而 `requirements.txt` 仅安装 `Pillow`、`requests`、`websocket-client`，导致 GitHub Actions CI #10（`51250837018`）报错 `ModuleNotFoundError: No module named 'msgpack'`。

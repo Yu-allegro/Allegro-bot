@@ -521,6 +521,9 @@ def load_cn_suite(
 
     if not isinstance(decoded, dict):
         raise SuiteLoadError("国服个人数据格式不符合预期，请重新登录国服刷新后再试。")
+    gd = decoded.get("userGamedata")
+    if not isinstance(gd, dict) or not gd:
+        raise SuiteLoadError("当前同步到的个人数据不完整（仅包含局部信息），请重新登录国服触发完整同步后再查询。")
 
     with _SUITE_LOCK:
         _SUITE_CACHE[str(p.resolve())] = (ckey, decoded, sync_time)

@@ -190,5 +190,18 @@ class AllegroQueryTests(unittest.TestCase):
         self.assertIn("紫暮下的秘密", sent_txt[0])
 
 
+    def test_partial_suite_rejected_cleanly(self):
+        partial_p = self.root / "partial.json"
+        partial_p.write_text(
+            json.dumps({"now": 1, "refreshableTypes": [], "userCustomProfileCards": []}),
+            encoding="utf-8",
+        )
+        res = SQ.handle_command("个人信息", dict(self.conf, query_suite_path=str(partial_p)), store=self.store)
+        self.assertNotIn("image_bytes", res)
+        self.assertIn("不完整", res["text"])
+        for bad in ("userGamedata", "parts_name", "suite-latest.bin", "`"):
+            self.assertNotIn(bad, res["text"])
+
+
 if __name__ == "__main__":
     unittest.main()
