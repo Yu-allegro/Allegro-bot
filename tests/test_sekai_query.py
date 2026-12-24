@@ -229,6 +229,26 @@ class AllegroQueryTests(unittest.TestCase):
             if cmd == "b30":
                 self.assertIn("32.00", res["text"])
 
+    def test_public_repo_desensitization_guard(self):
+        import re
+        repo = Path(__file__).resolve().parent.parent
+        ip_re = re.compile(
+            r"\b(?!127\.)(?!0\.)(?!10\.)(?!192\.168\.)(?!172\.(?:1[6-9]|2\d|3[01])\.)"
+            r"(?!192\.0\.2\.)(?!198\.51\.100\.)(?!203\.0\.113\.)"
+            r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b"
+        )
+        forbidden = ("fffzkai/ranking", "DEFAULT_FORECAST_URLS")
+        targets = list((repo / "src").glob("*.py")) + list((repo / "example_config").glob("*.json"))
+        readme = repo / "README.md"
+        if readme.is_file():
+            targets.append(readme)
+        for path in targets:
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(ip_re.search(text), f"Routable IPv4 leaked in {path.name}")
+            self.assertNotIn("/opt/", text, f"Private /opt/ path leaked in {path.name}")
+            for bad in forbidden:
+                self.assertNotIn(bad, text, f"Private token {bad!r} leaked in {path.name}")
+
 
 if __name__ == "__main__":
     unittest.main()

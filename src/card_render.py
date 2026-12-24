@@ -44,6 +44,7 @@ _FONT_CANDIDATES_REGULAR = (
     r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
     r"C:\Windows\Fonts\YuGothR.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 )
 _FONT_CANDIDATES_BOLD = (
@@ -51,6 +52,7 @@ _FONT_CANDIDATES_BOLD = (
     r"C:\Windows\Fonts\msyh.ttc",
     r"C:\Windows\Fonts\YuGothB.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 )
 

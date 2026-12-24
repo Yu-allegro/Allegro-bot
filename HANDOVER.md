@@ -1,5 +1,13 @@
 # Allegro-bot 交接文档
 
+## 2026-12-25 与 `pjsek-tracker` 跨仓漂移对账、补齐 Linux CJK 字体路径与自动脱敏回归守卫
+
+- **跨仓对账结论**：逐文件比对 `pjsek-tracker` 与 `allegro-bot/src/` 全部 6 份共享模块（`sekai_query.py`、`sekai_query_p2.py`、`query_render.py`、`query_render_p2.py`、`card_render.py`、`mysekai_alert.py`），确认 `query_render.py` 逐字节一致，其余差异均为合理的私密/公开边界隔离（Ayaya 预测源、明信片私有路径与 `mitm-server` 仅保留在 `pjsek-tracker`），无漏同步的逻辑修复。
+- **变更**：
+  1. [src/card_render.py](src/card_render.py)：补齐 Arch/Fedora/Alpine 系 Linux 常见路径 `/usr/share/fonts/noto-cjk/NotoSansCJK-{Regular,Bold}.ttc`，与 `pjsek-tracker` 对齐。
+  2. [tests/test_sekai_query.py](tests/test_sekai_query.py)：新增 `test_public_repo_desensitization_guard`，自动扫描 `src/*.py`、`example_config/*.json` 与 `README.md`，防止私服地址、服务器路径与私有预测源误同步进公开仓。
+- **本次实测**：本地全量 `unittest` **32/32 通过**（`pjsek-tracker` 同期 **179/179 通过**）；未修改生产机，未推送 GitHub。
+
 ## 2026-12-23 国服称号文案还原、仿游戏徽章、编成真卡面与奖励图标（已推送 GitHub）
 
 - **变更**：更新 [src/sekai_query.py](src/sekai_query.py)、[src/sekai_query_p2.py](src/sekai_query_p2.py)、[src/query_render.py](src/query_render.py)、[src/query_render_p2.py](src/query_render_p2.py)、[tests/test_sekai_query_p2.py](tests/test_sekai_query_p2.py) 及 [README.md](README.md)：
