@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+CN_TZ = timezone(timedelta(hours=8))
 
 
 def load_json(path: str | Path, default=None, log=None):
@@ -20,11 +24,43 @@ def load_json(path: str | Path, default=None, log=None):
     return default
 
 
-def atomic_write(path: str | Path, data) -> None:
+def atomic_write_bytes(path: str | Path, raw: bytes) -> None:
     p = Path(path)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(str(tmp), str(p))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        for attempt in range(8):
+            try:
+                os.replace(tmp_name, str(p))
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write(path: str | Path, data) -> None:
+    atomic_write_bytes(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def format_beijing_time(raw) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(candidate)
+    except ValueError:
+        return text
+    return text if dt.tzinfo is None else dt.astimezone(CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def split_text_chunks(text: str, max_chars: int = 1500) -> list[str]:

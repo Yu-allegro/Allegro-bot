@@ -212,7 +212,7 @@ def format_alert_text(new_hits, harvest_source=None, harvest_updated_at="", is_e
             lines.append("- %s ×%d  (x=%d, z=%d)%s" % (mname, qty, x, z, (" [%s]" % flabel) if flabel else ""))
     lines.append("合计：%s" % "、".join("%s ×%d" % (k, v) for k, v in totals.items()))
     if harvest_updated_at:
-        lines.append("抓包时间：%s" % harvest_updated_at)
+        lines.append("更新时间：%s" % C.format_beijing_time(harvest_updated_at))
     lines.append("可在「烤森资源工具」地图查看具体点位。")
     return "\n".join(lines)
 
@@ -312,8 +312,18 @@ def _write_status(state, watch_ids, material_names, interval, error="",
     })
 
 
+def _sync_user_controls(state, state_path):
+    disk = load_json(state_path, None)
+    if not isinstance(disk, dict):
+        return
+    for key in ("paused", "watch_ids", "notify_empty"):
+        if key in disk:
+            state[key] = disk[key]
+
+
 def run_once(config, state, source_path=None, master_path=None, state_path=None, status_path=None):
     sp, stp = Path(state_path or STATE_PATH), Path(status_path or STATUS_PATH)
+    _sync_user_controls(state, sp)
     interval = max(1, int((config or {}).get("mysekai_alert_poll_sec", DEFAULT_POLL_SEC)))
     mat_names, fix_types = load_master_lookup(master_path or (config or {}).get("mysekai_master_path") or DEFAULT_MASTER_PATH)
     watch_ids = resolve_watch_ids(config, state)

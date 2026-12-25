@@ -393,10 +393,7 @@ class CnMasterStore:
                     raw = self.http_get(url, 15.0)
                     parsed = json.loads(raw.decode("utf-8"))
                     if isinstance(parsed, list):
-                        self.master_dir.mkdir(parents=True, exist_ok=True)
-                        tmp = path.with_name(path.name + ".tmp")
-                        tmp.write_bytes(raw)
-                        os.replace(str(tmp), str(path))
+                        _common_write_bytes(path, raw)
                         st = path.stat()
                         with self._lock:
                             self._cache[str(path)] = ((st.st_mtime_ns, st.st_size), parsed)
@@ -421,10 +418,7 @@ class CnMasterStore:
                     raw = self.http_get(url, 18.0)
                     parsed = json.loads(raw.decode("utf-8"))
                     if isinstance(parsed, (list, dict)):
-                        self.master_dir.mkdir(parents=True, exist_ok=True)
-                        tmp = path.with_name(path.name + ".tmp")
-                        tmp.write_bytes(raw)
-                        os.replace(str(tmp), str(path))
+                        _common_write_bytes(path, raw)
                         st = path.stat()
                         with self._lock:
                             self._cache[str(path)] = ((st.st_mtime_ns, st.st_size), parsed)
@@ -437,6 +431,14 @@ class CnMasterStore:
         if required:
             raise RuntimeError(f"暂未获取到国服基础数据（{name}），请稍后重试。")
         return None
+
+
+def _common_write_bytes(path: Path, raw: bytes) -> None:
+    if __package__:
+        from . import _common as _C
+    else:
+        import _common as _C
+    _C.atomic_write_bytes(path, raw)
 
 
 def _parse_aes_key(val: str) -> bytes:

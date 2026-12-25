@@ -1,5 +1,14 @@
 # Allegro-bot 交接文档
 
+## 2026-12-25 公开仓全树脱敏强化、历史字面敏感项清洗、跨进程暂停同步、原子写并发与胶囊边框 10.4× 提速（已推送 GitHub `main`）
+
+- **改动要点**（严格零私有地址、零私有目录、零私密文件名）：
+  1. **全树脱敏守卫与历史清洗**：清除测试与历史文档中的字面公网地址与私有目录字符串，并重写近 9 次提交历史彻底移除旧提交中的字面测试黑名单；新增 [tests/test_invariants_hardening.py](tests/test_invariants_hardening.py)，用通用公网 IPv4 正则与私有目录规则扫描全仓库所有受跟踪与未跟踪文件（覆盖 `src/`、`tests/`、`example_config/`、`README.md`、`HANDOVER.md`）。
+  2. **逻辑对齐与并发安全**：[src/_common.py](src/_common.py) 新增 `format_beijing_time()` 与 `mkstemp` + 重试原子写 `atomic_write_bytes()`；[src/mysekai_alert.py](src/mysekai_alert.py) 同步北京时间格式并在每轮 `run_once()` 重载磁盘上的用户控制项（`paused`/`watch_ids`/`notify_empty`），防止运行中监听进程覆盖暂停指令；[src/sekai_query.py](src/sekai_query.py) 接入唯一临时文件原子写。
+  3. **渲染提速与连接池防泄漏**：[src/query_render.py](src/query_render.py) 将 `_pill_border_image()` 像素循环替换为 C 层 `ImageChops.subtract` + `_PILL_BORDER_CACHE`（16 徽章冷跑 **`118.5 ms → 11.36 ms`（10.4×）**，热缓存 `0.023 ms`），并以模块级共享 `_HTTP_SESSION` 替换每工作线程泄漏的局部会话。
+- **本次实测**：`py -3 -m unittest discover -s tests -q` **37/37 通过**（含全树脱敏扫描与 6 线程并发原子写压测）；全提交历史检索确认 0 私有地址与内部路径残留。
+- **未验证**：未连接真实 QQ 通道收发消息。
+
 ## 2026-12-25 与 `pjsek-tracker` 跨仓漂移对账、补齐 Linux CJK 字体路径与自动脱敏回归守卫
 
 - **跨仓对账结论**：逐文件比对 `pjsek-tracker` 与 `allegro-bot/src/` 全部 6 份共享模块（`sekai_query.py`、`sekai_query_p2.py`、`query_render.py`、`query_render_p2.py`、`card_render.py`、`mysekai_alert.py`），确认 `query_render.py` 逐字节一致，其余差异均为合理的私密/公开边界隔离（Ayaya 预测源、明信片私有路径与 `mitm-server` 仅保留在 `pjsek-tracker`），无漏同步的逻辑修复。
