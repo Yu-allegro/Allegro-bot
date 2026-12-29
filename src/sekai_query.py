@@ -9,17 +9,26 @@ Masterdata mirrors:
 """
 from __future__ import annotations
 
+import copy
 import gzip
 import importlib.util
 import json
+import logging
 import os
 import re
+import stat
+import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
+import weakref
+from collections import OrderedDict, deque
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 if __package__:
     from . import query_render as _QR
@@ -338,16 +347,71 @@ def format_skill_description(skill: dict[str, Any] | None, level: int = 4) -> st
     return _RE_BRACES.sub(_sub, desc)
 
 
-def _default_http_get(url: str, timeout: float = 12.0) -> bytes:
+def _download(url: str, timeout: float, etag: str = "") -> tuple[bytes | None, str]:
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "Allegro-bot-CNQuery/1.0", "Accept": "application/json", "Accept-Encoding": "gzip"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
+    if etag:
+        req.add_header("If-None-Match", etag)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            tag = resp.headers.get("ETag", "")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 304 and etag:
+            return None, etag
+        raise
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
+    return raw, tag
+
+
+def _default_http_get(url: str, timeout: float = 12.0) -> bytes:
+    raw, _ = _download(url, timeout)
     return raw
+
+
+_BUILTIN_GET = _default_http_get
+_LOGGER = logging.getLogger(__name__)
+_CONFIG_REGISTRY_MAXSIZE = 8
+_CACHE_MAXSIZE = 64
+_MISSING = object()
+
+
+def _safe_stat(path: Path) -> os.stat_result | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return st
+
+
+def _normalize_master_dir(master_dir: str | Path) -> tuple[Path, str]:
+    resolved = Path(master_dir).expanduser().resolve()
+    return resolved, os.path.normcase(str(resolved))
+
+
+def _callable_key(fn: Callable[..., Any]) -> tuple[str, Any]:
+    try:
+        hash(fn)
+        return ("fn", fn)
+    except TypeError:
+        return ("id", id(fn))
+
+
+def _identity(st: os.stat_result | None):
+    return (st.st_mtime_ns, st.st_size, st.st_ino) if st else None
+
+
+class _Validation(NamedTuple):
+    identity: tuple[int, int, int]
+    url: str
+    etag: str
+    checked: float
 
 
 class CnMasterStore:
@@ -360,85 +424,329 @@ class CnMasterStore:
         mirror_urls: tuple[str, ...] = DEFAULT_MASTER_URLS,
         allow_network: bool = True,
         http_get: Callable[[str, float], bytes] | None = None,
+        stale_while_revalidate: bool = False,
     ) -> None:
         self.master_dir = Path(master_dir)
         self.ttl_sec = max(60, int(ttl_sec))
-        self.mirror_urls = mirror_urls
-        self.allow_network = allow_network
+        self.mirror_urls = tuple(mirror_urls)
+        self.allow_network = bool(allow_network)
         self.http_get = http_get or _default_http_get
+        self.stale_while_revalidate = bool(stale_while_revalidate)
         self._lock = threading.Lock()
-        self._cache: dict[str, tuple[tuple[int, int], Any]] = {}
+        self._cache_maxsize = _CACHE_MAXSIZE
+        self._cache: OrderedDict[str, tuple[tuple[int, int, int], Any, float]] = OrderedDict()
+        self._inflight: dict[str, Future[Any]] = {}
+        # Never share ETag validators across mirrors; bounded to _CACHE_MAXSIZE.
+        self._validated: OrderedDict[str, _Validation] = OrderedDict()
+        self._next_refresh: dict[str, float] = {}
+        self._swr_queue: deque[tuple[str, bool, float]] = deque()
+        self._swr_queued: set[str] = set()
+        self._swr_active = 0
 
-    def _read_local(self, path: Path) -> Any | None:
-        if not path.is_file():
-            return None
-        st = path.stat()
-        key = (st.st_mtime_ns, st.st_size)
+    def _wait_timeout(self, http_timeout: float) -> float:
+        mirrors = max(1, len(self.mirror_urls)) if self.allow_network else 1
+        return min(120.0, max(15.0, float(http_timeout) * mirrors + 5.0))
+
+    def _put_cache_locked(self, cache_key: str, entry: tuple[tuple[int, int, int], Any, float]) -> None:
+        self._cache[cache_key] = entry
+        self._cache.move_to_end(cache_key)
+        while len(self._cache) > self._cache_maxsize:
+            self._cache.popitem(last=False)
+
+    def _put_validated_locked(self, name: str, entry: _Validation) -> None:
+        self._validated[name] = entry
+        self._validated.move_to_end(name)
+        while len(self._validated) > self._cache_maxsize:
+            self._validated.popitem(last=False)
+
+    def _cached_locked(self, cache_key: str, st: os.stat_result | None) -> Any:
+        cached = self._cache.get(cache_key)
+        if cached is not None and st and cached[0] == _identity(st):
+            self._cache.move_to_end(cache_key)
+            return cached[1]
+        return _MISSING
+
+    def _remember(self, path: Path, st: os.stat_result, data: Any, retry_at: float = 0.0) -> None:
         with self._lock:
-            cached = self._cache.get(str(path))
-            if cached is not None and cached[0] == key:
-                return cached[1]
-        data = json.loads(path.read_text(encoding="utf-8"))
+            self._put_cache_locked(str(path), (_identity(st), data, retry_at))
+
+    def _read_local_raw(self, path: Path, st: os.stat_result | None) -> Any:
+        if st is None:
+            with self._lock:
+                self._cache.pop(str(path), None)
+            return _MISSING
         with self._lock:
-            self._cache[str(path)] = (key, data)
+            cached = self._cached_locked(str(path), st)
+        if cached is not _MISSING:
+            return cached
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return _MISSING
+        data = json.loads(raw_text)
+        self._remember(path, st, data)
         return data
 
-    def get_table(self, name: str, required: bool = True) -> list[dict[str, Any]]:
-        path = self.master_dir / f"{name}.json"
-        is_stale = (not path.is_file()) or ((time.time() - path.stat().st_mtime) > self.ttl_sec)
-        if is_stale and self.allow_network:
-            for tmpl in self.mirror_urls:
-                url = tmpl.format(table=name)
+    def _schedule_background_refresh(
+        self, name: str, cache_key: str, *, list_only: bool, http_timeout: float
+    ) -> None:
+        if not self.allow_network:
+            return
+        start_worker = False
+        with self._lock:
+            if (
+                cache_key in self._inflight
+                or name in self._swr_queued
+                or time.monotonic() < self._next_refresh.get(name, 0)
+                or len(self._swr_queue) >= _CACHE_MAXSIZE
+            ):
+                return
+            self._swr_queued.add(name)
+            self._swr_queue.append((name, list_only, http_timeout))
+            if self._swr_active < 2:
+                self._swr_active += 1
+                start_worker = True
+        if start_worker:
+            try:
+                threading.Thread(target=self._swr_worker, name="cn-master-swr", daemon=True).start()
+            except Exception as exc:
+                with self._lock:
+                    self._swr_active -= 1
+                _LOGGER.warning("master swr start %s error=%s", name, type(exc).__name__)
+
+    def _swr_worker(self) -> None:
+        exited = False
+        try:
+            while True:
+                with self._lock:
+                    if not self._swr_queue:
+                        self._swr_active -= 1
+                        exited = True
+                        return
+                    name, list_only, http_timeout = self._swr_queue.popleft()
+                    self._swr_queued.discard(name)
+                    self._next_refresh[name] = time.monotonic() + min(300, self.ttl_sec / 2)
                 try:
-                    raw = self.http_get(url, 15.0)
-                    parsed = json.loads(raw.decode("utf-8"))
-                    if isinstance(parsed, list):
-                        _common_write_bytes(path, raw)
-                        st = path.stat()
+                    self._load(name, list_only=list_only, http_timeout=http_timeout, background=True)
+                    path = self.master_dir / f"{name}.json"
+                    current = _safe_stat(path)
+                    refreshed = not self._due(name, current)
+                    if refreshed:
                         with self._lock:
-                            self._cache[str(path)] = ((st.st_mtime_ns, st.st_size), parsed)
-                        return parsed
-                except Exception:
-                    continue
-        local = self._read_local(path)
-        if isinstance(local, list):
-            return local
+                            self._next_refresh.pop(name, None)
+                except Exception as exc:
+                    _LOGGER.warning("master swr %s error=%s", name, type(exc).__name__)
+        finally:
+            if not exited:
+                with self._lock:
+                    self._swr_active -= 1
+
+    def _validator(self, name, st):
+        with self._lock:
+            item = self._validated.get(name)
+            if item and item.identity == _identity(st):
+                self._validated.move_to_end(name)
+                return item
+        return None
+
+    def _due(self, name, st):
+        if not self.allow_network or st is None:
+            return self.allow_network
+        item = self._validator(name, st)
+        checked = item.checked if item else st.st_mtime
+        return time.time() - checked > self.ttl_sec
+
+    def _load(self, name: str, *, list_only: bool, http_timeout: float,
+              background: bool = False) -> Any:
+        path = self.master_dir / f"{name}.json"
+        cache_key = str(path)
+        t0 = time.monotonic()
+
+        st = _safe_stat(path)
+        due = self._due(name, st)
+        valid_types = (list,) if list_only else (list, dict)
+        if self.stale_while_revalidate and not background and due and st is not None:
+            try:
+                stale_val = self._read_local_raw(path, st)
+            except (OSError, ValueError):
+                stale_val = _MISSING
+            if isinstance(stale_val, valid_types):
+                self._schedule_background_refresh(name, cache_key, list_only=list_only, http_timeout=http_timeout)
+                return stale_val
+        with self._lock:
+            cached_val = self._cached_locked(cache_key, st)
+            if cached_val is not _MISSING and due and t0 >= self._cache[cache_key][2]:
+                cached_val = _MISSING
+            if cached_val is _MISSING:
+                fut = self._inflight.get(cache_key)
+                is_leader = fut is None
+                if is_leader:
+                    if len(self._inflight) >= _CACHE_MAXSIZE:
+                        return _MISSING
+                    fut = Future()
+                    self._inflight[cache_key] = fut
+        if cached_val is not _MISSING:
+            return cached_val
+
+        if not is_leader:
+            try:
+                result = fut.result(timeout=self._wait_timeout(http_timeout))
+            except FutureTimeoutError:
+                return _MISSING
+            return result
+
+        try:
+            # Another flight may have refreshed the file since our first stat.
+            st = _safe_stat(path)
+            loaded = _MISSING
+            if self._due(name, st):
+                validator = self._validator(name, st)
+                for tmpl in self.mirror_urls:
+                    try:
+                        url = tmpl.format(table=name)
+                        tag = ""
+                        if self.http_get is _BUILTIN_GET:
+                            tag = validator.etag if validator and validator.url == url else ""
+                            raw, tag = _download(url, http_timeout, tag)
+                        else:
+                            raw = self.http_get(url, http_timeout)
+                        if background and _identity(_safe_stat(path)) != _identity(st):
+                            break
+                        if raw is None and tag and st:
+                            if not self._validator(name, _safe_stat(path)):
+                                break
+                            loaded = self._read_local_raw(path, st)
+                            if isinstance(loaded, valid_types):
+                                with self._lock:
+                                    self._put_validated_locked(name, _Validation(_identity(st), url, tag, time.time()))
+                                break
+                            loaded = _MISSING
+                            continue
+                        parsed = json.loads(raw.decode("utf-8"))
+                        if isinstance(parsed, valid_types):
+                            written = _atomic_write_bytes(path, raw)
+                            self._remember(path, written, parsed)
+                            if tag:
+                                with self._lock:
+                                    self._put_validated_locked(name, _Validation(_identity(written), url, tag, written.st_mtime))
+                            loaded = parsed
+                            break
+                    except Exception:
+                        continue
+                if loaded is _MISSING:
+                    st = _safe_stat(path)
+            if loaded is _MISSING:
+                loaded = self._read_local_raw(path, st)
+                if loaded is not _MISSING and st is not None and self._due(name, st) and not background:
+                    # Back off only for this stale file identity. A replacement bypasses it.
+                    self._remember(path, st, loaded, time.monotonic() + 30)
+        except BaseException as exc:
+            fut.set_exception(exc)
+            raise
+        else:
+            fut.set_result(loaded)
+            return loaded
+        finally:
+            with self._lock:
+                del self._inflight[cache_key]
+
+    def get_table(self, name: str, required: bool = True) -> list[dict[str, Any]]:
+        data = self._load(name, list_only=True, http_timeout=15.0)
+        if isinstance(data, list):
+            return copy.deepcopy(data)
         if required:
             raise RuntimeError(f"暂未获取到国服基础数据（{name}），请稍后重试。")
         return []
 
     def get_json(self, name: str, required: bool = False) -> Any:
         """Load a master JSON file that may be either a list or a columnar dict."""
-        path = self.master_dir / f"{name}.json"
-        is_stale = (not path.is_file()) or ((time.time() - path.stat().st_mtime) > self.ttl_sec)
-        if is_stale and self.allow_network:
-            for tmpl in self.mirror_urls:
-                url = tmpl.format(table=name)
-                try:
-                    raw = self.http_get(url, 18.0)
-                    parsed = json.loads(raw.decode("utf-8"))
-                    if isinstance(parsed, (list, dict)):
-                        _common_write_bytes(path, raw)
-                        st = path.stat()
-                        with self._lock:
-                            self._cache[str(path)] = ((st.st_mtime_ns, st.st_size), parsed)
-                        return parsed
-                except Exception:
-                    continue
-        local = self._read_local(path)
-        if isinstance(local, (list, dict)):
-            return local
+        data = self._load(name, list_only=False, http_timeout=18.0)
+        if isinstance(data, (list, dict)):
+            return copy.deepcopy(data)
         if required:
             raise RuntimeError(f"暂未获取到国服基础数据（{name}），请稍后重试。")
         return None
 
 
-def _common_write_bytes(path: Path, raw: bytes) -> None:
-    if __package__:
-        from . import _common as _C
-    else:
-        import _common as _C
-    _C.atomic_write_bytes(path, raw)
+def _atomic_write_bytes(path: Path, raw: bytes) -> os.stat_result:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        # A competing writer can replace the destination immediately after our rename.
+        written = os.stat(tmp_name)
+        os.replace(tmp_name, str(path))
+        return written
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+class _BoundedLruRegistry:
+    """Thread-safe bounded LRU registry keeping weak refs to actively used objects."""
+
+    def __init__(self, maxsize: int = _CONFIG_REGISTRY_MAXSIZE) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._lock = threading.Lock()
+        self._strong: OrderedDict[Any, Any] = OrderedDict()
+        self._weak: weakref.WeakValueDictionary[Any, Any] = weakref.WeakValueDictionary()
+
+    def get_or_create(self, key: Any, factory: Callable[[], Any]) -> Any:
+        with self._lock:
+            obj = self._weak.get(key)
+            if obj is None:
+                obj = factory()
+                self._weak[key] = obj
+            self._strong[key] = obj
+            self._strong.move_to_end(key)
+            if len(self._strong) > self._maxsize:
+                self._strong.popitem(last=False)
+            return obj
+
+
+_MASTER_STORE_REGISTRY = _BoundedLruRegistry()
+
+
+def _get_shared_master_store(
+    master_dir: str | Path,
+    *,
+    ttl_sec: int = 1800,
+    mirror_urls: tuple[str, ...] | None = None,
+    allow_network: bool = True,
+    http_get: Callable[[str, float], bytes] | None = None,
+    stale_while_revalidate: bool = False,
+) -> CnMasterStore:
+    resolved_dir, dir_key = _normalize_master_dir(master_dir)
+    eff_ttl = max(60, int(ttl_sec))
+    eff_allow = bool(allow_network)
+    eff_urls = tuple(str(u) for u in (DEFAULT_MASTER_URLS if mirror_urls is None else mirror_urls))
+    eff_http = _default_http_get if http_get is None else http_get
+    eff_swr = bool(stale_while_revalidate)
+    key = (dir_key, eff_ttl, eff_allow, eff_urls, _callable_key(eff_http), eff_swr)
+    return _MASTER_STORE_REGISTRY.get_or_create(
+        key,
+        lambda: CnMasterStore(
+            resolved_dir,
+            ttl_sec=eff_ttl,
+            mirror_urls=eff_urls,
+            allow_network=eff_allow,
+            http_get=eff_http,
+            stale_while_revalidate=eff_swr,
+        ),
+    )
+
+
+def _configured_store(conf: dict[str, Any]) -> CnMasterStore:
+    return _get_shared_master_store(
+        conf.get("query_master_dir") or (BASE_DIR / "data" / "cn_master"),
+        ttl_sec=int(conf.get("query_master_ttl_sec") or 1800),
+        allow_network=bool(conf.get("query_allow_network", True)),
+        stale_while_revalidate=bool(conf.get("query_master_swr", True)),
+    )
 
 
 def _parse_aes_key(val: str) -> bytes:
@@ -475,6 +783,10 @@ def _aes_cbc_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
     return padded[:-pad]
 
 
+_SCHEMA_LOCK = threading.Lock()
+_SCHEMA_CACHE: dict[tuple[str, str], Any] = {}
+
+
 def _load_schema_restorer(schema_path: str | Path | None = None):
     candidates: list[Path] = []
     if schema_path:
@@ -491,17 +803,22 @@ def _load_schema_restorer(schema_path: str | Path | None = None):
     mod_path = next((p for p in mod_candidates if p.is_file()), None)
     if mod_path is None:
         return None
-    try:
-        import sys
-        spec = importlib.util.spec_from_file_location("_cn_nuverse_schema", mod_path)
-        if spec is None or spec.loader is None:
+    key = (str(mod_path), str(avsc))
+    with _SCHEMA_LOCK:
+        if key in _SCHEMA_CACHE:
+            return _SCHEMA_CACHE[key]
+        try:
+            import sys
+            spec = importlib.util.spec_from_file_location("_cn_nuverse_schema", mod_path)
+            if spec is None or spec.loader is None:
+                return None
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+            _SCHEMA_CACHE[key] = mod.get_default_restorer(avsc)
+            return _SCHEMA_CACHE[key]
+        except Exception:
             return None
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod
-        spec.loader.exec_module(mod)
-        return mod.get_default_restorer(avsc)
-    except Exception:
-        return None
 
 
 _SUITE_CACHE: dict[str, tuple[tuple[str, int, int], dict[str, Any], str]] = {}
@@ -534,13 +851,11 @@ def _read_aes_pair(aes_config_path: str | Path | None, env: dict[str, str] | Non
 def _needs_schema_restore(obj: Any) -> bool:
     if isinstance(obj, list):
         return True
-    if isinstance(obj, dict) and any(isinstance(k, int) for k in obj):
-        return True
     if isinstance(obj, dict):
-        for k in ("userCards", "userMysekaiHarvestMaps", "userChallengeLiveSoloStages"):
-            v = obj.get(k)
-            if isinstance(v, list) and v and isinstance(v[0], list):
-                return True
+        if any(isinstance(k, int) for k in obj):
+            return True
+        cards = obj.get("userCards")
+        return isinstance(cards, list) and bool(cards) and isinstance(cards[0], list)
     return False
 
 
@@ -1687,11 +2002,7 @@ def handle_command(
     if cmd == "help":
         return {"text": _help_text()}
 
-    master_store = store or CnMasterStore(
-        conf.get("query_master_dir") or (BASE_DIR / "data" / "cn_master"),
-        ttl_sec=int(conf.get("query_master_ttl_sec") or 1800),
-        allow_network=bool(conf.get("query_allow_network", True)),
-    )
+    master_store = store or _configured_store(conf)
     b_client = border_client or CnBorderClient(ttl_sec=int(conf.get("query_border_ttl_sec") or 90))
     av_dir = avatar_dir if avatar_dir is not None else conf.get("avatar_dir")
     at_dir = attr_dir if attr_dir is not None else conf.get("attr_dir")

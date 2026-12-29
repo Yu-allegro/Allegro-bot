@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -110,6 +115,77 @@ class AllegroQueryTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_master_swr_serves_stale_during_one_refresh(self):
+        path = self.master_dir / "cards.json"
+        os.utime(path, (1, 1))
+        started, release = threading.Event(), threading.Event()
+        workers = []
+
+        def fetch(url, timeout):
+            workers.append(threading.current_thread())
+            started.set()
+            release.wait(5)
+            return b'[{"id": 999}]'
+
+        store = SQ.CnMasterStore(self.master_dir, http_get=fetch, stale_while_revalidate=True)
+        try:
+            self.assertEqual(store.get_table("cards")[0]["id"], 101)
+            self.assertTrue(started.wait(3))
+            self.assertTrue(workers[0].daemon)
+            self.assertEqual(store.get_table("cards")[0]["id"], 101)
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(5)
+        self.assertEqual(store.get_table("cards"), [{"id": 999}])
+        self.assertEqual(len(workers), 1)
+
+    def test_master_etag_304_renews_ttl_without_rewrite(self):
+        store = SQ.CnMasterStore(self.master_dir, ttl_sec=60, mirror_urls=("https://example.org/{table}",))
+        response = BytesIO(b'[{"id": 7}]')
+        response.headers = {"ETag": '"v1"'}
+        unchanged = urllib.error.HTTPError("https://example.org/items", 304, "", {}, None)
+        with patch.object(SQ.urllib.request, "urlopen", side_effect=[response, unchanged]) as request:
+            self.assertEqual(store.get_table("items"), [{"id": 7}])
+            path = self.master_dir / "items.json"
+            before = path.stat()
+            with patch.object(SQ.time, "time", return_value=before.st_mtime + 61):
+                self.assertEqual(store.get_table("items"), [{"id": 7}])
+                self.assertEqual(store.get_table("items"), [{"id": 7}])
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(request.call_args.args[0].get_header("If-none-match"), '"v1"')
+            self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_configured_master_shares_only_matching_swr_settings(self):
+        store = SQ._configured_store(self.conf)
+        self.assertTrue(store.stale_while_revalidate)
+        self.assertIs(store, SQ._configured_store(dict(self.conf)))
+        self.assertFalse(SQ._configured_store(dict(self.conf, query_master_swr=False)).stale_while_revalidate)
+        self.assertFalse(self.store.stale_while_revalidate)
+
+    def test_concurrent_schema_restorer_reuse(self):
+        schema = self.root / "schemas" / "suite_user_cn_6.4.0.avsc"
+        schema.parent.mkdir()
+        schema.touch()
+        (self.root / "nuverse_schema.py").write_text("def get_default_restorer(path): return object()")
+        barrier = threading.Barrier(6)
+
+        def load(_):
+            barrier.wait(timeout=5)
+            return SQ._load_schema_restorer()
+
+        with (
+            patch.object(SQ, "BASE_DIR", self.root),
+            patch.dict(sys.modules),
+            patch.dict(SQ._SCHEMA_CACHE),
+            ThreadPoolExecutor(max_workers=6) as pool,
+        ):
+            results = list(pool.map(load, range(6)))
+        self.assertIsNotNone(results[0])
+        self.assertTrue(all(item is results[0] for item in results))
+        self.assertFalse(SQ._needs_schema_restore({"userMysekaiHarvestMaps": [[1]]}))
+        self.assertTrue(SQ._needs_schema_restore({"userCards": [[1]]}))
 
     def test_sanitization_no_private_ips_or_paths(self):
         import re

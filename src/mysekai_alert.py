@@ -281,6 +281,8 @@ def send_alert(config, text):
 
 
 def flush_pending(config, state, state_path=None):
+    if not config.get("deliver_to_phone", True):
+        return False
     sp = Path(state_path or STATE_PATH)
     pending = list(state.get("pending_messages") or ())
     sent_any = False
@@ -332,7 +334,11 @@ def run_once(config, state, source_path=None, master_path=None, state_path=None,
     st_err, waiting, tracked = "", False, None
 
     if not state.get("paused", False) and state.get("pending_messages"):
-        sent_any = flush_pending(config, state, state_path=sp) or sent_any
+        try:
+            sent_any = flush_pending(config, state, state_path=sp)
+        except RuntimeError as exc:
+            st_err = f"补发失败: {exc}"
+            log.warning("%s，继续检查烤森材料", st_err)
 
     try:
         if not src.is_file():
@@ -378,7 +384,7 @@ def run_once(config, state, source_path=None, master_path=None, state_path=None,
             elif is_new_birthday and notify_empty:
                 state.setdefault("pending_messages", []).append(format_alert_text([], harvest_src, harvest_at, is_empty_birthday=True))
         atomic_write(sp, state)
-        if not state.get("paused", False) and state.get("pending_messages"):
+        if not st_err and not state.get("paused", False) and state.get("pending_messages"):
             sent_any = flush_pending(config, state, state_path=sp) or sent_any
         return sent_any
     finally:

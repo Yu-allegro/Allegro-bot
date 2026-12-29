@@ -79,6 +79,28 @@ class TestMysekaiAlert(unittest.TestCase):
         now = time.time() + bump
         os.utime(self.src, (now, now))
 
+    def test_disabled_delivery_preserves_queue(self):
+        state = {"pending_messages": ["old"]}
+        self.cfg["deliver_to_phone"] = False
+        with mock.patch.object(M, "send_alert") as send:
+            self.assertFalse(M.flush_pending(self.cfg, state, self.state_path))
+        send.assert_not_called()
+        self.assertEqual(state["pending_messages"], ["old"])
+
+    def test_failed_retry_still_captures_new_drop(self):
+        state = {"initialized": True, "pending_messages": ["old"]}
+        self._write_src({"updatedResources": {"userMysekaiHarvestMaps": [
+            _make_site(5, drops=[_make_drop(12, 1, 2)])
+        ]}})
+        with mock.patch.object(M, "send_alert", return_value=False) as send, self.assertLogs(M.log, "WARNING"):
+            self.assertFalse(M.run_once(self.cfg, state, state_path=self.state_path, status_path=self.status_path))
+        send.assert_called_once_with(self.cfg, "old")
+        pending = json.loads(self.state_path.read_text(encoding="utf-8"))["pending_messages"]
+        self.assertEqual(len(pending), 2)
+        self.assertEqual(pending[0], "old")
+        self.assertIn("钻石", pending[1])
+        self.assertIn("补发失败", json.loads(self.status_path.read_text(encoding="utf-8"))["last_error"])
+
     def test_missing_file_degrades_cleanly(self):
         state = {}
         with mock.patch.object(M, "send_alert") as send_mock:
